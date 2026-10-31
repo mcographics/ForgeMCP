@@ -6,8 +6,8 @@ ADDON_SOURCE = Path(__file__).resolve().parents[1] / "blender-addon" / "majestic
 def test_blender_release_advertises_compatible_protocol_and_bidirectional_transfer():
     source = ADDON_SOURCE.read_text(encoding="utf-8")
 
-    assert '"version": (0, 2, 36)' in source
-    assert 'ADDON_VERSION = "0.2.36-alpha.1"' in source
+    assert '"version": (0, 2, 49)' in source
+    assert 'ADDON_VERSION = "0.2.49-alpha.1"' in source
     assert "BRIDGE_PROTOCOL_VERSION = 1" in source
     assert "TRANSFER_CONTRACT_VERSION = 1" in source
     assert '"bridge_protocol_version": BRIDGE_PROTOCOL_VERSION' in source

@@ -84,6 +84,7 @@ provides historical development context; use the release instructions for this t
 | Inspection | Adapter health and sessions; Unreal project/world, actors, assets, classes, Blueprints and bounded GAS inspection; Blender scenes, objects, meshes, materials and rigs |
 | Unreal editing | Typed preview/apply operations for supported actor, Blueprint, material, DataAsset and Landscape workflows, with operation-specific guards |
 | Blender editing | Reviewed scene, mesh, UV, material, rigging, skinning and bone-animation operations |
+| Auto-Rig Pro | Optional reviewed previews for four allowlisted Auto-Rig Pro operations when the add-on is enabled; requires an existing suitable reference armature |
 | Asset exchange | Reviewed static-mesh export/import and Blender–Unreal transfers, with operation receipts and reconciliation/recovery interfaces |
 | Reference lookup | Retrieval of locally indexed, version-specific API documentation |
 
@@ -113,6 +114,39 @@ active scene and map authorized work to the current ForgeMCP tools. The imported
 guide planning and art direction; they do not add Blender adapter capabilities.
 
 ### Start with inspection
+
+The source now includes **Blender visual feedback**: `blender_capture_viewport` returns
+actual GPU viewport pixels, and `blender_get_render_image` retrieves a completed
+owning-session render as an MCP image. Capture front, rear, left, right and three-quarter
+views individually with consistent framing, inspect the images against references, and
+refine through the existing preview/apply tools. `blender_inspect_mesh_topology` retains
+its synchronous safety limits; the additive topology job tools provide configurable
+read-only capacities up to 5,000,000 vertices, edges, faces and evaluated triangles per
+category, with cancellable worker analysis and bounded result sampling. Raw geometry
+pages remain capped and high-valence face corners have their own pagination tool.
+Existing mesh editing, import/export and scene-snapshot limits remain lower. These source
+changes require the updated host package and Blender add-on; they do not change the
+October 24 testing kit. Synthetic headless capacity runs passed at five million vertices,
+edges, faces and evaluated triangles on Blender 5.2.3 LTS on October 30, 2026. This is
+source and stress-test evidence for that Blender version; the new 0.2.37 add-on has not
+been published or validated in the interactive Blender UI or other Blender versions.
+See [visual feedback and modeling capabilities](docs/blender_visual_feedback.md) for
+contracts, limits, acceptance evidence and remaining gaps. The 94 upstream production
+skills and their credit to Arjun Shukla remain preserved.
+The [October 29 development report](ForgeMCP_Encyclopedia/03_Development_Reports/ForgeMCP_Blender_Visual_Feedback_Upgrade_2026-10-29.md)
+separates source implementation, automated checks and disposable live acceptance.
+The [installed activation and mannequin experiment report](ForgeMCP_Encyclopedia/03_Development_Reports/ForgeMCP_Genesis_Mannequin_Visual_Test_2026-10-29.md)
+records three actual image-guided geometry passes, installed-add-on acceptance, and
+independent save/reopen verification of a connected smooth test mannequin. It does
+not claim a finished photorealistic character or refreshed tools in an older client.
+The source also adds optional `blender_preview_autorigpro` and
+`blender_apply_autorigpro` tools for four reviewed Auto-Rig Pro operations. They need
+the add-on enabled and an existing local reference armature; they do not create that
+armature. This new path is source-implemented but has not yet been package-installed
+or live-verified, so check the capability map and development report before relying on
+it in a Blender client. It does not provide a hand-only setup from `Hand.blend`: the
+current scene has no reference armature, and ARP's built-in arm limb includes an
+arm/forearm chain along with the hand and fingers.
 
 | Tool | Purpose |
 | --- | --- |

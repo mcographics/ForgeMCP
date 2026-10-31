@@ -194,7 +194,7 @@ def test_scene_recipe_accepts_bounded_mesh_topology_replacement_only():
     for invalid in (
         {**operation, "faces": [[0, 1, 4]]},
         {**operation, "faces": [[0, 0, 1]]},
-        {**operation, "vertices": [[0, 0, 0]] * 513, "faces": []},
+        {**operation, "vertices": [[0, 0, 0]] * 4097, "faces": []},
         {**operation, "faces": [[True, 1, 2]]},
     ):
         with pytest.raises(ValidationError):

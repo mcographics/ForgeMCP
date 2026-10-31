@@ -12,6 +12,9 @@ MODULES = (
     "__init__.py",
     "automation.py",
     "creative.py",
+    "autorigpro.py",
+    "arp_reference.py",
+    "geometry_capacity.py",
     "exporting.py",
     "importing.py",
     "materials.py",
@@ -19,6 +22,8 @@ MODULES = (
     "security.py",
     "transfer_ui.py",
     "skinning.py",
+    "topology.py",
+    "visual.py",
 )
 
 

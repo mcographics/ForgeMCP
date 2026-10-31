@@ -12,7 +12,14 @@ The latest [October 24 terrain acceptance audit](../14_Saved/ForgeMCP_0.2.17_Ter
 ## Navigation
 
 - [Latest Development Updates](Latest_Development_Updates.md)
+- [October 30 hand-rigging, skinning and animation milestone](../03_Development_Reports/ForgeMCP_Hand_Rigging_Skinning_Animation_Milestone_2026-10-30.md)
+- [October 30 hand anatomical correction execution and validation](../03_Development_Reports/ForgeMCP_Hand_Anatomical_Correction_Validation_2026-10-30.md)
+- [Incorrect hand finger-flexion issue](../08_Bugs_and_Failures/ForgeMCP_Incorrect_Hand_Finger_Flexion_Direction_2026-10-30.md)
+- [Proposed anatomical correction milestone](../03_Development_Reports/ForgeMCP_Anatomical_Rig_Validation_Correction_Milestone_Proposed_2026-10-30.md) and [proposed webcam motion-capture milestone](../03_Development_Reports/ForgeMCP_Real_Time_Hand_Motion_Capture_Milestone_Proposed_2026-10-30.md)
 - [Codex Blender skills integration — 2026-10-29](../03_Development_Reports/ForgeMCP_Blender_Skills_Codex_Integration_2026-10-29.md)
+- [Epic Unreal Engine 5.6.1 Source Repository Investigation — 2026-10-26](../03_Development_Reports/ForgeMCP_Unreal_Engine_5_6_1_Source_Repository_Investigation_2026-10-26.md)
+- [Unreal Engine Source Integration Preparation — 2026-10-26](../02_Architecture/ForgeMCP_Unreal_Engine_Source_Integration_Preparation_2026-10-26.md)
+- [Universal Unreal control architecture and capability roadmap — 2026-10-26](../02_Architecture/ForgeMCP_Universal_Unreal_Control_Architecture_and_Capability_Roadmap_2026-10-26.md)
 - [Development timeline](ForgeMCP_Development_Timeline.md)
 - [Recovery checkpoint history](Recovery_Checkpoint_History.md) and [hashed inventory](Recovery_Checkpoint_Inventory.json)
 - [Test results](ForgeMCP_Test_Results.md), [known issues](ForgeMCP_Known_Issues.md), and [version history](ForgeMCP_Version_History.md)
@@ -36,3 +43,4 @@ The latest [October 24 terrain acceptance audit](../14_Saved/ForgeMCP_0.2.17_Ter
 - [13 Reference Documents](../13_Reference_Documents/)
 - [14 Saved](../14_Saved/)
 - [Recovery and checkpoints](../../09_Recovery_and_Checkpoints/)
+

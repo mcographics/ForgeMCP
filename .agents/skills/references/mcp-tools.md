@@ -17,6 +17,12 @@ Start with `forge_status`, `forge_list_sessions`, and, if needed,
 
 ## Scene edits
 
+`blender_capture_viewport` returns actual GUI pixels as MCP ImageContent. Capture the
+canonical views individually with common explicit center/vertical_span framing.
+`blender_get_render_image` returns pixels for a completed owning-session render job.
+Inspect these images rather than infer appearance from metadata. Use
+`blender_inspect_mesh_topology` for source geometry validation alongside visual checks.
+
 `blender_preview_scene` validates a bounded typed recipe. Its operation allowlist is
 documented in [the ForgeMCP capability map](forgemcp-capability-map.md). Inspect its
 returned changes before calling `blender_apply_scene` with the exact preview ID and
@@ -44,7 +50,7 @@ inspection of both sessions.
 
 ## Never assume these tools exist
 
-ForgeMCP does not expose `execute_blender_code`, arbitrary `bpy` execution, viewport
-screenshot capture, active-file save, arbitrary deletion, unrestricted operator
+ForgeMCP does not expose `execute_blender_code`, arbitrary `bpy` execution,
+active-file save, arbitrary deletion, unrestricted operator
 execution, or every format/simulation/export feature described in Blender production
 guidance. Do not substitute an unrelated MCP implementation to obtain them.

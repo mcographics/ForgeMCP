@@ -71,7 +71,12 @@ CAM_[Asset]_Hero  +  EMPTY_CamTarget_[Subject]
 | Low orbit cinematic | Elevated 3/4, key light from upper-left |
 | Side profile | Orthographic feel: camera perpendicular to longest axis |
 
-**ForgeMCP validation:** inspect the scene and camera with available read-only tools. ForgeMCP does not capture viewport screenshots; compare framing only when a render or user-provided screenshot is available.
+**ForgeMCP validation:** inspect the scene, then call `blender_capture_viewport` and inspect
+the returned MCP image. Canonical front/rear/left/right views require an explicit common
+`framing` (`center`, `vertical_span`), which must stay constant across comparisons.
+`three_quarter` uses perspective. Current capture uses the existing view. GUI captures
+preserve camera, selection, layout and view state. Retrieve completed beauty renders
+using `blender_get_render_image`; a render-job status is not image evidence.
 
 ## Phase 2 — Geometry Match (Least → Most Detail)
 
@@ -138,17 +143,23 @@ Activate **lighting** skill. Match key direction first; tune energy second.
 
 Activate **rendering** skill for pass output and final stills.
 
-## Phase 6 — Visual Comparison (when an image is available)
+## Phase 6 — Actual Image Comparison and Refinement
 
-After each phase, review an actual image if one is available. ForgeMCP render-job status
-does not expose the rendered pixels, so do not treat job completion as visual review.
+After each major phase, request and inspect actual pixels through viewport capture or
+completed render-image retrieval. If live image tools are unavailable, report visual
+acceptance pending. Never infer matching from scene counts or job metadata.
 
 ```
-1. Open an available render still at the hero camera or a user-provided screenshot
-2. List GAPS vs reference (max 5 prioritized items)
-3. Fix gaps via MCP
-4. Review the next actual image if available
-5. Repeat until PASS or 3 iterations
+1. Read all supplied references; report inaccessible files instead of replacing them
+2. Write approximate proportions and silhouette landmarks in the reference report
+3. Inspect the scene and build/refine only authorized geometry
+4. Capture front and side pixels with consistent orientation, framing and scale
+5. Inspect the MCP images against the corresponding references
+6. List the five most important visible discrepancies and their evidence
+7. Label each cause: camera, geometry, lighting, material, or rendering
+8. Preview/apply the highest-impact supported corrections and inspect geometry again
+9. Capture and inspect new images, documenting whether each discrepancy improved
+10. Repeat until the brief's thresholds pass or supported improvement is exhausted
 ```
 
 ### Gap categories (prioritize top-down)
@@ -160,6 +171,15 @@ does not expose the rendered pixels, so do not treat job completion as visual re
 5. Lighting direction or exposure wrong
 6. Missing hero features (decals, windows, env)
 7. Micro-detail density mismatch
+
+Define thresholds before refinement. For the Genesis Engine mechanical mannequin,
+proportions and front/side silhouettes are mandatory gates, even if eight other checklist
+categories pass. Useful initial tolerances are landmark placement within about 3% of
+height and major silhouette widths/depths within about 5%, after camera alignment; mark
+these as estimates unless measured. Also inspect connectivity, boundaries, face valence,
+normals and deformation suitability. Shading cannot repair geometry, and quad counts
+cannot establish good joint loops. Mechanical paneling must follow the references;
+do not invent internal bones, organs, extra armor, ornaments or new colors.
 
 ## Skill Routing (Reference Tasks)
 

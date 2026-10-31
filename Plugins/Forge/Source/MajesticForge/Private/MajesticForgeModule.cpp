@@ -53,6 +53,7 @@
 #include "ForgeBlueprintEdits.h"
 #include "ForgeBlueprintInspection.h"
 #include "ForgeBlueprintPatches.h"
+#include "ForgeBlueprintTests.h"
 #include "ForgeMeshImport.h"
 #include "ForgeMaterials.h"
 #include "ForgeMaterialInstances.h"
@@ -119,6 +120,7 @@ class FMajesticForgeModule : public IModuleInterface
     FForgeBlueprintEdits BlueprintEdits;
     FForgeBlueprintInspection BlueprintInspection;
     FForgeBlueprintPatches BlueprintPatches;
+    FForgeBlueprintTests BlueprintTests;
     FForgeMeshImport MeshImporter;
     FForgeMaterials MaterialAutomation;
     FForgeMaterialInstances MaterialInstanceAutomation;
@@ -429,6 +431,9 @@ class FMajesticForgeModule : public IModuleInterface
             Capabilities.Add(MakeShared<FJsonValueString>(TEXT("editor_test_preview")));
             Capabilities.Add(MakeShared<FJsonValueString>(TEXT("editor_test_apply")));
             Capabilities.Add(MakeShared<FJsonValueString>(TEXT("editor_test_status")));
+            Capabilities.Add(MakeShared<FJsonValueString>(TEXT("blueprint_test_preview")));
+            Capabilities.Add(MakeShared<FJsonValueString>(TEXT("blueprint_test_start")));
+            Capabilities.Add(MakeShared<FJsonValueString>(TEXT("blueprint_test_status")));
             Capabilities.Add(MakeShared<FJsonValueString>(TEXT("asset_info")));
             Capabilities.Add(MakeShared<FJsonValueString>(TEXT("get_data_table_schema")));
             Capabilities.Add(MakeShared<FJsonValueString>(TEXT("get_data_table_rows")));
@@ -862,6 +867,12 @@ class FMajesticForgeModule : public IModuleInterface
             auto Args = ValidatedArgs ? ValidatedArgs->ToSharedRef() : MakeShared<FJsonObject>();
             if (!BlueprintPatches.Handle(Command, Args, Data, Code, Message)) return Fail(Code, Message);
         }
+        else if (Command == TEXT("blueprint_test_preview") || Command == TEXT("blueprint_test_start") || Command == TEXT("blueprint_test_status"))
+        {
+            FString Code, Message;
+            auto Args = ValidatedArgs ? ValidatedArgs->ToSharedRef() : MakeShared<FJsonObject>();
+            if (!BlueprintTests.Handle(Command, Args, Data, Code, Message)) return Fail(Code, Message);
+        }
         else if (Command == TEXT("blueprint_capabilities") || Command == TEXT("blueprint_graph_list") ||
             Command == TEXT("blueprint_graph_page") || Command == TEXT("blueprint_node_inspect") ||
             Command == TEXT("blueprint_graph_trace"))
@@ -910,6 +921,7 @@ class FMajesticForgeModule : public IModuleInterface
         if (!IsInGameThread()) return true;
         TransferPanel.Tick();
         LandscapeAutomation.Tick();
+        BlueprintTests.Tick();
         bool Pending = false;
         for (int32 Accepted = 0; Accepted < 16 && Clients.Num() < 16 && Listener->HasPendingConnection(Pending) && Pending; ++Accepted)
         {
@@ -1087,6 +1099,7 @@ class FMajesticForgeModule : public IModuleInterface
         BlueprintEdits.Reset();
         BlueprintInspection.Reset();
         BlueprintPatches.Reset();
+        BlueprintTests.Reset();
         MeshImporter.Reset();
         MaterialAutomation.Reset();
         MaterialInstanceAutomation.Reset();

@@ -20,9 +20,11 @@ Blender MCP server as a ForgeMCP tool contract.
 
 ## Visual and persistence limits
 
-ForgeMCP has no viewport screenshot tool. A scene read-back is not visual approval.
-The render workflow runs from a saved snapshot and status can confirm process/file
-metadata, but appearance needs an actually viewable render for human or visual review.
+Use `blender_capture_viewport` for actual GPU viewport pixels and
+`blender_get_render_image` for a completed render's pixels. Inspect the returned MCP
+image after every major reference-matching phase, record the five leading discrepancies,
+then preview/apply authorized corrections and capture again. Use common explicit
+framing for canonical views. A scene read-back or render-job status is not visual approval.
 The scene recipe apply path does not save the active `.blend`; the `save_copy` creative
 action writes a new file and rejects overwrites. Do not claim in-place save or reload
 verification.

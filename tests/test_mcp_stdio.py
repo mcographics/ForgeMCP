@@ -22,6 +22,9 @@ TOOLS = {
     "blender_scene_info",
 }
 ADDITIONAL = {
+    "blender_capture_viewport", "blender_get_render_image", "blender_inspect_mesh_topology",
+    "blender_start_mesh_topology_diagnostic", "blender_mesh_topology_diagnostic_status",
+    "blender_cancel_mesh_topology_diagnostic", "blender_inspect_mesh_face_vertices",
     "unreal_read_landscape_height_region",
     "unreal_landscape_edit_session_preflight", "unreal_request_landscape_edit_session",
     "unreal_landscape_edit_session_status", "unreal_revoke_landscape_edit_session",
@@ -78,6 +81,9 @@ ADDITIONAL = {
     "unreal_trace_blueprint_execution",
     "unreal_preview_blueprint_graph_patch",
     "unreal_apply_blueprint_graph_patch",
+    "unreal_preview_blueprint_test",
+    "unreal_start_blueprint_test",
+    "unreal_blueprint_test_status",
     "unreal_inspect_actor",
     "unreal_inspect_actor_components",
     "unreal_inspect_component_properties",
@@ -169,6 +175,7 @@ async def test_real_stdio_discovery_and_disconnected_tools(tmp_path):
                 assert tool.annotations.readOnlyHint == (tool.name not in {
                     "unreal_revoke_landscape_edit_session",
                     "blender_apply_creative", "blender_cancel_render_job",
+                    "blender_cancel_mesh_topology_diagnostic",
                     "unreal_apply_landscape", "unreal_cancel_landscape_job",
                     "forge_apply_send_to_blender", "unreal_apply_material", "unreal_apply_material_edits",
                     "unreal_compile_material", "unreal_save_material", "unreal_apply_material_instance",
@@ -182,6 +189,7 @@ async def test_real_stdio_discovery_and_disconnected_tools(tmp_path):
                     "unreal_apply_empty_open_world",
                     "unreal_apply_csv_import",
                     "unreal_apply_struct_tooltips",
+                    "unreal_start_blueprint_test",
                     "unreal_open_asset", "unreal_sync_content_browser", "blender_apply_scene",
                     "blender_apply_export", "forge_apply_transfer", "forge_apply_asset_recovery",
                 })
@@ -308,6 +316,15 @@ async def test_real_stdio_discovery_and_disconnected_tools(tmp_path):
                 "name": "Cube", "session_id": "missing", "vertex_count": 257,
             })
             assert invalid_mesh_geometry_page.isError
+            invalid_mesh_face_corner_page = await client.call_tool("blender_inspect_mesh_face_vertices", {
+                "name": "Cube", "session_id": "missing", "face_index": 0,
+                "corner_count": 257,
+            })
+            assert invalid_mesh_face_corner_page.isError
+            topology_job = await client.call_tool("blender_start_mesh_topology_diagnostic", {
+                "name": "Cube", "session_id": "missing",
+            })
+            assert topology_job.structuredContent["error"]["code"] == "session_not_found"
             invalid_uv_page = await client.call_tool("blender_inspect_mesh_uvs", {
                 "name": "Cube", "session_id": "missing", "loop_count": 257,
             })

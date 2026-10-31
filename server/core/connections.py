@@ -108,6 +108,9 @@ COMMANDS = {
         "blueprint_graph_trace",
         "blueprint_patch_preview",
         "blueprint_patch_apply",
+        "blueprint_test_preview",
+        "blueprint_test_start",
+        "blueprint_test_status",
         "mesh_import_preview",
         "mesh_import_apply",
         "mesh_replace_preview",
@@ -129,6 +132,14 @@ COMMANDS = {
     },
     "blender": {"command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel", "health", "scene_info", "object_info", "animation_info", "mesh_geometry_info", "mesh_edge_info", "mesh_uv_info", "material_info", "rig_info", "skin_info", "scene_preview", "scene_apply", "export_preview", "export_apply", "binding_info", "binding_commit_preview", "binding_commit_apply", "import_preview", "import_apply"},
 }
+
+
+COMMANDS["blender"].update({
+    "viewport_capture", "render_image", "image_chunk", "image_release", "mesh_topology_info",
+    "mesh_face_vertices_info", "mesh_topology_job_start", "mesh_topology_job_status",
+    "mesh_topology_job_cancel",
+    "autorigpro_preview", "autorigpro_apply",
+})
 
 
 class BridgeError(Exception):

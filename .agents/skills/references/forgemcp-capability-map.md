@@ -20,6 +20,9 @@ and target inventory before planning changes.
 | `blender_scene_info` | Active scene, file, version, mode, object inventory, units, timeline and frame rate |
 | `blender_inspect_object` | Exact object summary |
 | `blender_inspect_mesh_geometry` | Bounded vertex and face pages |
+| `blender_inspect_mesh_topology` | Source connectivity, face valence, boundaries, non-manifold edges, degenerate faces, quantized coincidence/symmetry candidates; not animation approval |
+| `blender_capture_viewport` | Actual GUI GPU pixels as an MCP PNG/JPEG image; current or individually framed canonical views; viewport state restored |
+| `blender_get_render_image` | Full decoded pixels from a completed frame owned by the explicit session/job; no path input |
 | `blender_inspect_mesh_edges` | Bounded edge pages |
 | `blender_inspect_mesh_uvs` | Bounded UV-layer loop pages |
 | `blender_inspect_material` | Material node and input summary |
@@ -39,6 +42,7 @@ authorize an edit.
 allowlist:
 
 `create_mesh`, `set_vertices`, `set_mesh_geometry`, `set_uv_coordinates`,
+`patch_vertices`, `assign_face_material`,
 `create_uv_layer`, `smart_uv_project`, `unwrap_uv`, `pack_uv_islands`,
 `set_mesh_edge_seams`, `set_transform`, `create_material`, `assign_material`,
 `create_collection`, `keyframe`, `set_keyframe`, `scene_settings`,
@@ -51,6 +55,13 @@ These operation names are not unbounded Blender features. The schema imposes lim
 geometry, names, values, node graphs, rig data, UV pages, modifiers, and other inputs.
 Preview first, review the native plan, apply only authorized changes, and read the
 affected data back. Apply does not save the active `.blend`.
+
+Custom creation/topology replacement accepts up to 4096 vertices and 8192 faces, also
+bounded by the existing 256 KiB recipe limit. Legacy `set_vertices` remains 128 vertices.
+`patch_vertices` accepts 1-256 unique index/co entries on an existing local mesh of up
+to 100k vertices, preserving the original datablock and existing UVs/weights. Face
+material assignment accepts 1-512 unique face indices and a known material. Existing
+typed preview/apply, stale-state checks and rollback apply to these changes.
 
 ## RNA-driven creative previews
 
@@ -75,9 +86,62 @@ Use `blender_list_commands`, `blender_inspect_command`, `blender_list_rna_types`
 Catalog presence is not execution permission; `discovery_only` entries cannot be
 applied. The typed schemas and preview response are the operation gate.
 
+## Optional Auto-Rig Pro operations
+
+`blender_preview_autorigpro` / `blender_apply_autorigpro` are an explicit opt-in path
+for Blender sessions where Auto-Rig Pro is already enabled. They support only
+`add_limb`, `guess_fingers`, `match_to_rig`, and `bind_to_rig`, against exact local
+armature and mesh names. The preview checks the registered operator schema, reports
+the enabled add-on version and expected effects, and expires after five minutes.
+Apply requires the exact preview ID, rechecks scene and target-data revisions plus the
+add-on version, and restores the previous selection/active object afterward. Binding
+is limited to eight explicit meshes, 1,000,000 source vertices, 2,000,000 faces,
+and 3,000,000 edges total. The ARP stale-state check avoids serializing unrelated
+scene mesh payloads and hashes the explicit target geometry, topology, transforms,
+and existing weights within those bounds. The active
+`.blend` is not saved. Auto-Rig Pro's `add_limb` preset enum can be dynamically
+supplied by the add-on and may not appear in RNA discovery; in that case the preview
+validates only a bounded identifier string and reports that limitation, so use the
+exact preset identifier exposed by the add-on's current UI. The native operator
+remains authoritative.
+
+Auto-Rig Pro behavior remains the third-party add-on's responsibility. Generated rig
+and weight changes may not be reversible by this adapter; inspect the preview and the
+post-apply scene before continuing. The current path does not create Auto-Rig Pro's
+reference armature or place reference bones. A standalone hand therefore still needs
+an existing suitable local Auto-Rig Pro armature/reference setup before these calls;
+otherwise use ForgeMCP's reviewed native `create_armature` recipe for explicitly
+defined bones, or continue the setup manually in Auto-Rig Pro. Runtime schemas and
+version metadata are required; unsupported add-on states fail closed.
+
+This does not currently make the connected `Hand.blend` rig-ready: its
+`Hand_ARP_Base` object is a generic one-bone scaffold, not a suitable Auto-Rig Pro
+reference setup. The installed Auto-Rig Pro 3.78.62 exposes its documented `Empty` preset,
+but that preset is only a blank reference armature. Its built-in arm limb includes an
+arm/forearm/hand chain plus fingers, rather than a hand-only rig; positioning those
+reference bones is a separate required setup step. Auto-Rig Pro Smart is documented
+for humanoids, and its Quick Rig conversion expects an existing arm, forearm and hand
+skeleton. ForgeMCP does not yet have a typed operation that creates and places a
+hand-only Auto-Rig Pro reference skeleton from this mesh. Do not claim this asset can
+be rigged directly with the current adapter.
+
 For renders, poll `blender_render_job_status`. It reports process completion and file
 metadata, including dimensions and output paths; it does not inspect image appearance.
 `blender_cancel_render_job` is an explicit mutation and requires its job ID confirmation.
+
+Use `blender_get_render_image` after completion to actually receive pixels. PNG source
+limits are 16 MiB, 16M pixels and 8192 per axis; larger sources fail safely. The host
+fully decodes, downsizes/compresses to PNG/JPEG at most 710,000 bytes and 1600 per axis.
+Image bytes travel over authenticated session-owned chunks, not shared host paths.
+Capture handles expire after 60 seconds and are released after delivery; render-image
+retrieval expires after 24 hours and never replays files from earlier adapter lifetimes.
+
+Viewport capture accepts 64-1600 per axis. Canonical front/rear/left/right orthographic
+and three_quarter perspective views require the same explicit center/vertical span.
+Each image reports its view, scene, matrices, dimensions and capture method. Overlay/
+gizmo visibility is temporarily suppressed by default and restored, as is GPU viewport
+state. Headless/no-viewport/disconnected cases return errors. Rendered viewport mode
+is rejected; use a render job for beauty images. No batch multiview endpoint is added.
 
 ## Asset transfer
 
@@ -91,7 +155,9 @@ using them, and report each stage separately.
 
 - Arbitrary Python, `bpy`, `eval`, shell-to-Blender execution, or execution of any
   unreviewed Blender operator.
-- Viewport screenshot capture or an MCP operation that proves visual appearance.
+- Automatic reference reconstruction or an operation that certifies visual matching.
+- Sculpt brushes, Dyntopo, production Multires sculpting, automatic anatomical retopology,
+  baking a production texture set, or a general skeletal export/Unreal acceptance pipeline.
 - Saving the currently open `.blend` in place, overwriting an existing file, or
   deleting arbitrary scene data.
 - General-purpose geometry-node authoring, cloth/hair/soft-body/fluid simulation,

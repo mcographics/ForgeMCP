@@ -34,11 +34,29 @@ execution, check each planned phase against the actual ForgeMCP tool schema and 
 capability map. A skill describing a workflow does not mean its operations are
 implemented.
 
-For an attached reference, write the reference analysis before any scene change.
-ForgeMCP currently exposes no viewport screenshot tool. Scene inspection is not
-visual proof. A render job status also does not prove that an image looks correct;
-only claim visual comparison when the rendered image or a user-provided screenshot
-was actually available for review.
+For an attached reference, read the actual images and write the reference analysis
+before a scene change. After each major modeling stage call `blender_capture_viewport`
+and inspect the returned MCP image. Use front/rear/left/right with the same explicit
+`framing.center` and `framing.vertical_span`; three_quarter is perspective. Current
+capture preserves the existing viewport framing. Captures are read-only and require
+no unrelated mutation approval. They need a GUI 3D viewport in solid/material mode.
+For a completed render call `blender_get_render_image` with its owning session/job ID;
+render-job status alone provides no pixel evidence.
+
+Compare each image with its corresponding reference and list the five most important
+visible discrepancies, identifying camera, geometry, lighting, material or rendering
+causes. Correct framing before reshaping geometry. Prioritize proportions and front/
+side silhouettes, then smooth primary forms, mechanical surfaces, secondary panels,
+gold accents, topology and final lighting. Preview/apply authorized corrections and
+capture again until the brief's quality thresholds pass or further improvement needs
+an unsupported operation. Receiving an image is not the same as inspecting it.
+
+Use `blender_inspect_mesh_topology` alongside visual review for source connectivity,
+face valence, boundary/non-manifold edges, degeneracy and symmetry candidates. Smooth
+shading is not smooth geometry; triangles-to-quads is not proof of animation topology.
+Custom mesh recipes support 4096 vertices/8192 faces within the 256 KiB recipe limit;
+`patch_vertices` edits up to 256 explicit indices on a local mesh of up to 100k vertices.
+`assign_face_material` assigns an existing material to up to 512 inspected face indices.
 
 ## Apply reviewed changes
 
@@ -49,6 +67,22 @@ was actually available for review.
   with that preview's exact ID. Do not batch unrelated work to avoid review.
 - Reinspect the affected scene data after apply. If a request times out or its result
   is uncertain, inspect the session and scene before deciding whether to retry.
+- For an installed Auto-Rig Pro workflow, inspect the exact armature/mesh first, then
+  use `blender_preview_autorigpro` for one of the four explicitly supported actions
+  (`add_limb`, `guess_fingers`, `match_to_rig`, `bind_to_rig`). Review the reported
+  add-on version, native operator, targets and scene effects before applying its exact
+  preview ID with `blender_apply_autorigpro`. It requires an existing suitable local
+  Auto-Rig Pro reference armature; it does not create that setup. Reinspect the rig
+  and mesh weights after apply. The third-party operator may make changes that this
+  adapter cannot roll back, and apply never saves the `.blend`. For `add_limb`, use an
+  exact preset identifier from the installed add-on UI if RNA reports dynamic enum
+  options unavailable; the preview labels this validation limitation explicitly.
+  This path cannot start on a mesh-only scene: it requires an existing ARP reference
+  armature and positioned bones. The ARP Empty preset is only a blank armature, and
+  its built-in arm limb includes arm, forearm, hand and fingers rather than a hand-only
+  skeleton. Quick Rig converts an existing skeleton with arm, forearm and hand bones;
+  it does not derive that skeleton from a standalone hand mesh. Stop and explain the
+  missing setup when the target scene has no compatible rig.
 - Scene apply changes the open scene but does not save the `.blend`. `save_copy` makes
   a new copy and cannot overwrite an existing file. Saving the active `.blend` in place
   is not exposed by this bridge.
@@ -62,8 +96,8 @@ was actually available for review.
 - Never use `execute_blender_code`, `bpy` snippets, Python/eval tools, shell scripts
   that reach into Blender, or an unrelated Blender MCP server to bypass ForgeMCP.
 - An operator catalog entry marked `discovery_only` is not executable authority.
-- Do not infer that cloth, hair, sculpting, Geometry Nodes, arbitrary simulations,
-  general texture painting, arbitrary export formats, screenshot capture, deletion,
+- Do not infer that cloth, hair, sculpt brushes/Multires/Dyntopo, Geometry Nodes, arbitrary simulations,
+  general texture painting, arbitrary export formats, deletion,
   or active-file saving are supported just because a specialist skill describes them.
 - When the adapter lacks a needed operation, state which phase is unsupported and give
   a useful design/specification or manual-review handoff. Do not claim the asset or

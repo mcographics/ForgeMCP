@@ -198,8 +198,8 @@ def skin_info(name, vertex_start=0, vertex_count=128):
         raise RecipeError("object_not_found", "Mesh was not found in the active scene.")
     if obj.mode != "OBJECT":
         raise RecipeError("invalid_context", "Inspect source weights in Object mode.")
-    if len(obj.data.vertices) > 10000 or len(obj.vertex_groups) > 64:
-        raise RecipeError("operation_too_large", "Skin inspection supports 10000 vertices and 64 groups.")
+    if len(obj.data.vertices) > 1000000 or len(obj.vertex_groups) > 256:
+        raise RecipeError("operation_too_large", "Paged skin inspection supports 1000000 vertices and 256 groups.")
     if vertex_start >= len(obj.data.vertices):
         raise RecipeError("invalid_arguments", "Vertex range begins outside the mesh.")
     stop = min(len(obj.data.vertices), vertex_start + vertex_count)

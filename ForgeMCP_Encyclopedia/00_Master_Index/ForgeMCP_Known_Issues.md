@@ -2,6 +2,7 @@
 
 These are indexed reports, not claims that a historical issue remains current.
 
+- [ForgeMCP_Incorrect_Hand_Finger_Flexion_Direction_2026-10-30.md](../08_Bugs_and_Failures/ForgeMCP_Incorrect_Hand_Finger_Flexion_Direction_2026-10-30.md) — OPEN / KNOWN VISUAL DEFECT
 - [ForgeMCP_0.2.17_Alpha_Activation_Report.md](../../ForgeMCP_Encyclopedia/03_Development_Reports/ForgeMCP_0.2.17_Alpha_Activation_Report.md) — BLOCKED
 - [ForgeMCP_0.2.17_Landscape_Operational_Validation_20261024.md](../14_Saved/ForgeMCP_0.2.17_Landscape_Operational_Validation_20261024.md) — BLOCKED
 - [ForgeMCP_0.2.17_Stage2E_IndependentReload_Acceptance_20261023T232404Z.md](../14_Saved/ForgeMCP_0.2.17_Stage2E_IndependentReload_Acceptance_20261023T232404Z.md) — BLOCKED

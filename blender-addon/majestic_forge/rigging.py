@@ -8,6 +8,9 @@ import bpy
 
 from .automation import RecipeError
 
+MAX_WEIGHT_INSPECTION_VERTICES = 1_000_000
+MAX_WEIGHT_INSPECTION_ASSIGNMENTS = 8_000_000
+
 
 def validate_ik_setup(op):
     spec = op.get("ik")
@@ -318,10 +321,10 @@ def rig_info(name, include_weights=False, include_evaluated=False):
                     evaluated_object.to_mesh_clear()
         if include_weights:
             total_vertices_scanned += entry["vertices"]
-            if total_vertices_scanned > 100_000:
+            if total_vertices_scanned > MAX_WEIGHT_INSPECTION_VERTICES:
                 raise RecipeError(
                     "operation_too_large",
-                    "Weight inspection is limited to 100000 total vertices per query.",
+                    "Weight inspection is limited to 1000000 total vertices per query.",
                 )
             group_bones = {
                 group.index: group.name
@@ -333,17 +336,21 @@ def rig_info(name, include_weights=False, include_evaluated=False):
                 for bone in armature.data.bones
             }
             assignment_count = 0
+            weighted_vertices = 0
+            unweighted_vertices = 0
+            non_normalized_vertices = 0
             weight_samples, sample_assignments = [], 0
             samples_truncated = len(obj.data.vertices) > 128
             for vertex in obj.data.vertices:
                 vertex_weights = []
+                vertex_weight_sum = 0.0
                 for assignment in vertex.groups:
                     assignment_count += 1
                     total_assignments_scanned += 1
-                    if total_assignments_scanned > 2_000_000:
+                    if total_assignments_scanned > MAX_WEIGHT_INSPECTION_ASSIGNMENTS:
                         raise RecipeError(
                             "operation_too_large",
-                            "Weight inspection is limited to two million vertex-group assignments per query.",
+                            "Weight inspection is limited to eight million vertex-group assignments per query.",
                         )
                     bone_name = group_bones.get(assignment.group)
                     if bone_name is None:
@@ -355,15 +362,28 @@ def rig_info(name, include_weights=False, include_evaluated=False):
                     values["weighted_vertices"] += 1
                     values["weight_sum"] += weight
                     values["maximum_weight"] = max(values["maximum_weight"], weight)
+                    vertex_weight_sum += weight
                     if vertex.index < 128:
                         if sample_assignments < 512:
                             vertex_weights.append({"bone": bone_name, "weight": weight})
                             sample_assignments += 1
                         else:
                             samples_truncated = True
+                if vertex_weight_sum > 0.0:
+                    weighted_vertices += 1
+                    if abs(vertex_weight_sum - 1.0) > 0.01:
+                        non_normalized_vertices += 1
+                else:
+                    unweighted_vertices += 1
                 if vertex.index < 128:
                     weight_samples.append({"vertex": vertex.index, "weights": vertex_weights})
             entry["skin_weights"] = stats
+            entry["skin_weight_summary"] = {
+                "weighted_vertices": weighted_vertices,
+                "unweighted_vertices": unweighted_vertices,
+                "non_normalized_vertices": non_normalized_vertices,
+                "normalization_tolerance": 0.01,
+            }
             entry["vertex_weight_samples"] = weight_samples
             entry["vertex_weight_samples_truncated"] = samples_truncated
             entry["weight_assignments_scanned"] = assignment_count

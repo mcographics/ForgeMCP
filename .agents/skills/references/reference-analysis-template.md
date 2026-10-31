@@ -77,7 +77,7 @@ Copy and fill this **before any ForgeMCP Blender scene changes** when a referenc
 4. Materials from palette
 5. Lighting + world
 6. Grading + render test
-7. Compare actual images when available → fix gaps (×3 max); otherwise leave visual review pending
+7. Capture actual MCP images → inspect the five leading gaps → refine until thresholds pass or supported improvement is exhausted
 8. Save a new `.blend` copy only when requested + validation
 ```
 

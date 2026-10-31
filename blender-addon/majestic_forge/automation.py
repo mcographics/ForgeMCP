@@ -10,6 +10,11 @@ import time
 
 import bpy
 
+from .geometry_capacity import (
+    MAX_PAGE_FACE_CORNERS,
+    MAX_PAGE_ITEMS,
+    active_geometry_limits,
+)
 from .materials import (
     add_existing_graph_nodes,
     construct_graph,
@@ -163,18 +168,43 @@ def object_info(name):
     }
 
 
+def _validate_inspection_geometry(mesh):
+    try:
+        active_geometry_limits().check_counts(
+            vertices=len(mesh.vertices), edges=len(mesh.edges), faces=len(mesh.polygons)
+        )
+    except ValueError as error:
+        raise RecipeError("geometry_capacity_exceeded", str(error)) from None
+
+
 def mesh_geometry_info(name, vertex_start=0, vertex_count=128, face_start=0, face_count=128):
     obj = bpy.context.scene.objects.get(name)
     if obj is None or obj.type != "MESH":
         raise RecipeError("mesh_not_found", "A mesh object with this exact name is not in the active scene.")
     if (type(vertex_start) is not int or type(face_start) is not int
             or type(vertex_count) is not int or type(face_count) is not int
-            or vertex_start < 0 or face_start < 0 or not 1 <= vertex_count <= 256
-            or not 1 <= face_count <= 256):
-        raise RecipeError("invalid_arguments", "Mesh geometry pages require nonnegative offsets and counts from 1 to 256.")
+            or vertex_start < 0 or face_start < 0 or not 1 <= vertex_count <= MAX_PAGE_ITEMS
+            or not 1 <= face_count <= MAX_PAGE_ITEMS):
+        raise RecipeError("invalid_arguments", f"Mesh geometry pages require nonnegative offsets and counts from 1 to {MAX_PAGE_ITEMS}.")
     mesh = obj.data
+    _validate_inspection_geometry(mesh)
     vertex_end = min(len(mesh.vertices), vertex_start + vertex_count)
     face_end = min(len(mesh.polygons), face_start + face_count)
+    remaining_face_corners = MAX_PAGE_FACE_CORNERS
+    face_rows = []
+    for index in range(face_start, face_end):
+        polygon = mesh.polygons[index]
+        total_corners = len(polygon.vertices)
+        returned_corners = min(total_corners, remaining_face_corners)
+        face_rows.append({
+            "index": index,
+            "vertices": list(polygon.vertices[:returned_corners]),
+            "vertex_count": total_corners,
+            "vertices_truncated": returned_corners < total_corners,
+            "material_index": polygon.material_index,
+            "smooth": polygon.use_smooth,
+        })
+        remaining_face_corners -= returned_corners
     return {
         "name": obj.name,
         "mesh_data": mesh.name,
@@ -184,12 +214,37 @@ def mesh_geometry_info(name, vertex_start=0, vertex_count=128, face_start=0, fac
         "vertices": [{"index": i, "position": list(mesh.vertices[i].co)}
                      for i in range(vertex_start, vertex_end)],
         "face_start": face_start,
-        "faces": [{"index": i, "vertices": list(mesh.polygons[i].vertices),
-                   "material_index": mesh.polygons[i].material_index,
-                   "smooth": mesh.polygons[i].use_smooth}
-                  for i in range(face_start, face_end)],
+        "faces": face_rows,
+        "face_vertices_page_tool": "blender_inspect_mesh_face_vertices",
         "vertices_truncated": vertex_end < len(mesh.vertices),
         "faces_truncated": face_end < len(mesh.polygons),
+    }
+
+
+def mesh_face_vertices_info(name, face_index, corner_start=0, corner_count=128):
+    obj = bpy.context.scene.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        raise RecipeError("mesh_not_found", "A mesh object with this exact name is not in the active scene.")
+    if (type(face_index) is not int or face_index < 0
+            or type(corner_start) is not int or corner_start < 0
+            or type(corner_count) is not int or not 1 <= corner_count <= MAX_PAGE_ITEMS):
+        raise RecipeError("invalid_arguments", f"Face corner pages require nonnegative offsets and counts from 1 to {MAX_PAGE_ITEMS}.")
+    mesh = obj.data
+    _validate_inspection_geometry(mesh)
+    if face_index >= len(mesh.polygons):
+        raise RecipeError("invalid_arguments", "Face index is outside the mesh.")
+    corners = mesh.polygons[face_index].vertices
+    if corner_start > len(corners):
+        raise RecipeError("invalid_arguments", "Face corner page offset is beyond the face valence.")
+    end = min(len(corners), corner_start + corner_count)
+    return {
+        "name": obj.name,
+        "mesh_data": mesh.name,
+        "face_index": face_index,
+        "corner_total": len(corners),
+        "corner_start": corner_start,
+        "vertices": list(corners[corner_start:end]),
+        "truncated": end < len(corners),
     }
 
 
@@ -197,9 +252,10 @@ def mesh_edge_info(name, edge_start=0, edge_count=128):
     obj = bpy.context.scene.objects.get(name)
     if obj is None or obj.type != "MESH":
         raise RecipeError("mesh_not_found", "A mesh object with this exact name is not in the active scene.")
-    if type(edge_start) is not int or type(edge_count) is not int or edge_start < 0 or not 1 <= edge_count <= 256:
-        raise RecipeError("invalid_arguments", "Mesh edge pages require a nonnegative offset and a count from 1 to 256.")
+    if type(edge_start) is not int or type(edge_count) is not int or edge_start < 0 or not 1 <= edge_count <= MAX_PAGE_ITEMS:
+        raise RecipeError("invalid_arguments", f"Mesh edge pages require a nonnegative offset and a count from 1 to {MAX_PAGE_ITEMS}.")
     mesh = obj.data
+    _validate_inspection_geometry(mesh)
     if edge_start > len(mesh.edges):
         raise RecipeError("invalid_arguments", "Mesh edge page offset is beyond the edge count.")
     end = min(len(mesh.edges), edge_start + edge_count)
@@ -225,8 +281,9 @@ def mesh_uv_info(name, layer_name="", loop_start=0, loop_count=128):
     if obj is None or obj.type != "MESH":
         raise RecipeError("mesh_not_found", "A mesh object with this exact name is not in the active scene.")
     if (type(loop_start) is not int or type(loop_count) is not int or loop_start < 0
-            or not 1 <= loop_count <= 256):
-        raise RecipeError("invalid_arguments", "UV pages require a nonnegative offset and a count from 1 to 256.")
+            or not 1 <= loop_count <= MAX_PAGE_ITEMS):
+        raise RecipeError("invalid_arguments", f"UV pages require a nonnegative offset and a count from 1 to {MAX_PAGE_ITEMS}.")
+    _validate_inspection_geometry(obj.data)
     layers = obj.data.uv_layers
     layer = layers.get(layer_name) if layer_name else layers.active
     if layer is None:
@@ -517,7 +574,7 @@ def fingerprint(operations):
         "uv_targets": [],
         "edge_targets": [],
     }
-    geometry = {op.get("name") for op in operations if op.get("op") in {"set_vertices", "set_mesh_geometry", "create_uv_layer", "smart_uv_project", "unwrap_uv", "pack_uv_islands", "set_mesh_edge_seams"}} | {
+    geometry = {op.get("name") for op in operations if op.get("op") in {"patch_vertices", "assign_face_material", "set_vertices", "set_mesh_geometry", "create_uv_layer", "smart_uv_project", "unwrap_uv", "pack_uv_islands", "set_mesh_edge_seams"}} | {
         op.get("source") for op in operations if op.get("op") == "duplicate_object"
     }
     for op in operations:
@@ -586,6 +643,7 @@ def fingerprint(operations):
             if name in geometry and obj.type == "MESH":
                 item["vertices"] = [list(v.co) for v in obj.data.vertices]
                 item["faces"] = [list(poly.vertices) for poly in obj.data.polygons]
+                item["face_materials"] = [poly.material_index for poly in obj.data.polygons]
             state["targets"].append(item)
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
@@ -622,6 +680,8 @@ class SceneAutomation:
             "op",
             "name",
             "vertices",
+            "vertex_patches",
+            "face_indices",
             "faces",
             "location",
             "rotation",
@@ -681,6 +741,8 @@ class SceneAutomation:
                 raise RecipeError("invalid_arguments", "Shader graph fields belong only to material creation or graph edits.")
             if kind not in {
                 "create_mesh",
+                "patch_vertices",
+                "assign_face_material",
                 "set_vertices",
                 "set_mesh_geometry",
                 "set_uv_coordinates",
@@ -720,6 +782,10 @@ class SceneAutomation:
                 raise RecipeError("invalid_arguments", "Skin binding fields belong only to bind_mesh.")
             if kind != "bone_keyframe" and op.get("bone", "") not in ("", None):
                 raise RecipeError("invalid_arguments", "Bone names belong only to bone_keyframe operations.")
+            if kind != "patch_vertices" and op.get("vertex_patches"):
+                raise RecipeError("invalid_arguments", "Vertex patches belong only to patch_vertices.")
+            if kind != "assign_face_material" and op.get("face_indices"):
+                raise RecipeError("invalid_arguments", "Face indices belong only to face material assignment.")
             if kind not in {"scene_settings", "set_frame"} and (
                 not isinstance(name, str)
                 or not 1 <= len(name) <= 64
@@ -864,9 +930,33 @@ class SceneAutomation:
                         visited.add(current)
                 objects[name] = "ARMATURE"
                 armatures.add(data_name.casefold())
+            elif kind in {"patch_vertices", "assign_face_material"}:
+                existing = bpy.context.scene.objects.get(name)
+                if (existing is None or existing.type != "MESH" or existing.library
+                        or existing.data.library or existing.mode != "OBJECT" or existing.data.shape_keys
+                        or len(existing.data.vertices) > 100000 or len(existing.data.polygons) > 200000):
+                    raise RecipeError("unsupported_source", "Refinement requires a bounded local Object-mode mesh without shape keys.")
+                if kind == "patch_vertices":
+                    changes = op.get("vertex_patches", [])
+                    if (not isinstance(changes, list) or not 1 <= len(changes) <= 256
+                            or any(not isinstance(p, dict) or set(p) != {"index", "co"} for p in changes)):
+                        raise RecipeError("invalid_arguments", "Use 1..256 exact index/co vertex patches.")
+                    indices = [p["index"] for p in changes]
+                    if (any(type(i) is not int or not 0 <= i < len(existing.data.vertices) for i in indices)
+                            or len(set(indices)) != len(indices)):
+                        raise RecipeError("invalid_arguments", "Patch vertex indices must be unique and in range.")
+                    for patch in changes:
+                        vector(patch["co"])
+                else:
+                    indices = op.get("face_indices", [])
+                    if (not isinstance(indices, list) or not 1 <= len(indices) <= 512
+                            or any(type(i) is not int or not 0 <= i < len(existing.data.polygons) for i in indices)
+                            or len(set(indices)) != len(indices) or op.get("material") not in materials
+                            or len(existing.data.materials) >= 64):
+                        raise RecipeError("invalid_arguments", "Use a known material and unique bounded face indices (max 512).")
             elif kind in {"create_mesh", "set_vertices", "set_mesh_geometry"}:
                 vertices = op.get("vertices", [])
-                max_vertices = 512 if kind == "set_mesh_geometry" else 128
+                max_vertices = 128 if kind == "set_vertices" else 4096
                 if not isinstance(vertices, list) or not 1 <= len(vertices) <= max_vertices:
                     raise RecipeError("invalid_arguments", f"Use 1 to {max_vertices} vertices.")
                 for value in vertices:
@@ -879,7 +969,7 @@ class SceneAutomation:
                     ):
                         raise RecipeError("name_conflict", "Mesh/object name already exists.")
                     faces = op.get("faces", [])
-                    if not isinstance(faces, list) or len(faces) > 128:
+                    if not isinstance(faces, list) or len(faces) > 8192:
                         raise RecipeError("invalid_arguments", "Too many faces.")
                     for face in faces:
                         if (
@@ -907,8 +997,8 @@ class SceneAutomation:
                     if objects.get(name) != "MESH":
                         raise RecipeError("object_not_found", "Topology edits require an existing mesh object.")
                     faces = op.get("faces", [])
-                    if not isinstance(faces, list) or len(faces) > 512:
-                        raise RecipeError("invalid_arguments", "Use at most 512 mesh faces.")
+                    if not isinstance(faces, list) or len(faces) > 8192:
+                        raise RecipeError("invalid_arguments", "Use at most 8192 mesh faces.")
                     for face in faces:
                         if (not isinstance(face, list) or not 3 <= len(face) <= 32
                                 or len(set(face)) != len(face)
@@ -1458,7 +1548,7 @@ class SceneAutomation:
                         ):
                             if op.get(field) is not None:
                                 setattr(obj, prop, op[field])
-                    elif kind in {"set_vertices", "set_mesh_geometry", "set_uv_coordinates", "create_uv_layer", "smart_uv_project", "unwrap_uv", "pack_uv_islands", "set_mesh_edge_seams", "assign_material"}:
+                    elif kind in {"patch_vertices", "assign_face_material", "set_vertices", "set_mesh_geometry", "set_uv_coordinates", "create_uv_layer", "smart_uv_project", "unwrap_uv", "pack_uv_islands", "set_mesh_edge_seams", "assign_material"}:
                         if obj.name not in {
                             value.name for category, value in created if category == "objects"
                         } and not any(
@@ -1467,7 +1557,26 @@ class SceneAutomation:
                         ):
                             obj.data = obj.data.copy()
                             created.append(("meshes", obj.data))
-                        if kind == "set_vertices":
+                        if kind == "patch_vertices":
+                            for patch in op["vertex_patches"]:
+                                obj.data.vertices[patch["index"]].co = patch["co"]
+                            obj.data.update()
+                            if any(not all(math.isclose(float(a), b, rel_tol=1e-6, abs_tol=1e-6)
+                                           for a, b in zip(obj.data.vertices[p["index"]].co, p["co"], strict=True))
+                                   for p in op["vertex_patches"]):
+                                raise RuntimeError("Native vertex patch read-back failed")
+                        elif kind == "assign_face_material":
+                            material = bpy.data.materials[op["material"]]
+                            slot = next((i for i, value in enumerate(obj.data.materials) if value == material), None)
+                            if slot is None:
+                                obj.data.materials.append(material)
+                                slot = len(obj.data.materials)-1
+                            for index in op["face_indices"]:
+                                obj.data.polygons[index].material_index = slot
+                            obj.data.update()
+                            if any(obj.data.polygons[index].material_index != slot for index in op["face_indices"]):
+                                raise RuntimeError("Native face material read-back failed")
+                        elif kind == "set_vertices":
                             for vert, co in zip(obj.data.vertices, op["vertices"], strict=True):
                                 vert.co = co
                             obj.data.update()
@@ -1530,6 +1639,9 @@ class SceneAutomation:
                             ("actions", action) for action in set(bpy.data.actions) - before
                         )
                 result = {"op": kind, "name": name, "state": "completed"}
+                if kind in {"patch_vertices", "assign_face_material"}:
+                    result.update(source_datablock_preserved=True, topology_unchanged=True,
+                                  native_readback_verified=True)
                 if kind == "set_frame":
                     result.update(frame=scene.frame_current,native_frame_verified=True)
                 if kind == "set_keyframe":

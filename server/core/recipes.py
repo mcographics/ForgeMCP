@@ -581,11 +581,18 @@ class IKConstraintSpec(RecipeModel):
         return self
 
 
+class VertexPatch(RecipeModel):
+    index: Annotated[int, Field(strict=True, ge=0, le=99999)]
+    co: Vector
+
+
 class SceneOperation(RecipeModel):
     op: Literal[
         "create_mesh",
         "set_vertices",
         "set_mesh_geometry",
+        "patch_vertices",
+        "assign_face_material",
         "set_uv_coordinates",
         "create_uv_layer",
         "smart_uv_project",
@@ -615,10 +622,12 @@ class SceneOperation(RecipeModel):
         "set_modifier_settings",
     ]
     name: Annotated[str, Field(min_length=1, max_length=64)] = ""
-    vertices: Annotated[list[Vector], Field(max_length=512)] = Field(default_factory=list)
+    vertices: Annotated[list[Vector], Field(max_length=4096)] = Field(default_factory=list)
     faces: Annotated[
-        list[Annotated[list[int], Field(min_length=3, max_length=32)]], Field(max_length=512)
+        list[Annotated[list[Annotated[int, Field(strict=True)]], Field(min_length=3, max_length=32)]], Field(max_length=8192)
     ] = Field(default_factory=list)
+    vertex_patches: Annotated[list[VertexPatch], Field(max_length=256)] = Field(default_factory=list)
+    face_indices: Annotated[list[Annotated[int, Field(strict=True, ge=0, le=199999)]], Field(max_length=512)] = Field(default_factory=list)
     edge_seams: Annotated[list[MeshEdgeSeam], Field(max_length=512)] = Field(default_factory=list)
     uv_layer: Annotated[str, Field(max_length=64)] = ""
     uv_start: Annotated[int, Field(strict=True, ge=0, le=1000000)] = 0
@@ -723,22 +732,40 @@ class SceneOperation(RecipeModel):
     @model_validator(mode="after")
     def validate_mesh_geometry(self):
         if self.op in {"create_mesh", "set_vertices", "set_mesh_geometry"}:
-            maximum = 512 if self.op == "set_mesh_geometry" else 128
+            maximum = 128 if self.op == "set_vertices" else 4096
             if not self.name or not 1 <= len(self.vertices) <= maximum:
                 raise ValueError(f"Mesh geometry requires a name and 1 to {maximum} vertices")
             if self.op == "set_mesh_geometry":
-                if len(self.faces) > 512:
-                    raise ValueError("Topology replacement supports at most 512 faces")
+                if len(self.faces) > 8192:
+                    raise ValueError("Topology replacement supports at most 8192 faces")
                 for face in self.faces:
                     if len(set(face)) != len(face) or any(type(index) is not int or index < 0 or index >= len(self.vertices) for index in face):
                         raise ValueError("Mesh face indices must be unique and reference supplied vertices")
             else:
-                if len(self.vertices) > 128 or len(self.faces) > 128:
-                    raise ValueError("Mesh creation and vertex edits support at most 128 vertices and faces")
+                if self.op == "set_vertices" and len(self.vertices) > 128:
+                    raise ValueError("Legacy vertex edits support at most 128 vertices")
+                if self.op == "create_mesh":
+                    for face in self.faces:
+                        if len(set(face)) != len(face) or any(type(i) is not int or not 0 <= i < len(self.vertices) for i in face):
+                            raise ValueError("Mesh faces must reference supplied vertices")
                 if self.op == "set_vertices" and self.faces:
                     raise ValueError("Vertex position edits cannot include topology")
         elif self.vertices or self.faces:
             raise ValueError("Vertex and face fields belong only to mesh geometry operations")
+        return self
+
+    @model_validator(mode="after")
+    def validate_bounded_mesh_refinements(self):
+        if self.op == "patch_vertices":
+            if not self.name or not self.vertex_patches or len({p.index for p in self.vertex_patches}) != len(self.vertex_patches):
+                raise ValueError("Vertex patches require a mesh and unique explicit indices")
+        elif self.vertex_patches:
+            raise ValueError("Vertex patches belong only to patch_vertices")
+        if self.op == "assign_face_material":
+            if not self.name or not self.material or not self.face_indices or len(set(self.face_indices)) != len(self.face_indices):
+                raise ValueError("Face assignment requires a mesh, material and unique face indices")
+        elif self.face_indices:
+            raise ValueError("Face indices belong only to assign_face_material")
         return self
 
     @model_validator(mode="after")

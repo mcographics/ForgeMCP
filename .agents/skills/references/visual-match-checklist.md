@@ -9,7 +9,10 @@ Run after geometry, materials, lighting, and grading when a **reference image** 
 1. Place the reference beside an actual render or screenshot (same camera angle) when available.
 2. Rate each category: **Match** / **Close** / **Miss**
 3. For each **Miss**, add one actionable fix to the gap list.
-4. Re-run after fixes (max 3 iterations).
+4. Re-run after authorized fixes until the brief's mandatory thresholds pass or no
+   further supported improvement is possible; document the five leading discrepancies.
+5. Always check camera alignment before geometry. Proportion and silhouette misses
+   block a character visual pass even if unrelated categories reach the score threshold.
 
 ---
 

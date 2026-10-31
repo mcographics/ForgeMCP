@@ -7,16 +7,19 @@ import math
 import os
 import re
 import secrets
+import stat
 import struct
 import subprocess
 import time
 from pathlib import Path
+from array import array
 
 import bpy
 
 from .automation import RecipeError, action_curves, fingerprint
 from .materials import socket
 from .security import protect_path
+from .visual import MAX_IMAGE_BYTES, ImageError, ImageStore, png_dimensions
 
 PRIMITIVES = {
     "mesh.primitive_plane_add",
@@ -119,7 +122,10 @@ OBJECT_PROPERTIES = {
     "color",
     "show_in_front",
 }
-SCENE_PROPERTIES = {"frame_start", "frame_end", "frame_step", "use_nodes"}
+SCENE_PROPERTIES = {
+    "frame_start", "frame_end", "frame_step", "use_nodes",
+    "arp_optimize_highres", "arp_highres_threshold", "arp_bind_engine",
+}
 # Flags affecting threading/file output are controlled by render jobs, never generic setters.
 BLOCKED_PROPERTIES = {
     "name",
@@ -393,7 +399,7 @@ def property_values(obj):
         if p.type in SIMPLE:
             try:
                 values[p.identifier] = plain(getattr(obj, p.identifier))
-            except (AttributeError, TypeError):
+            except (AttributeError, TypeError, ValueError, RuntimeError):
                 pass
     return values
 
@@ -534,7 +540,42 @@ def graph_state(tree):
     }
 
 
-def scene_revision():
+def mesh_revision(obj):
+    """Hash bounded mesh buffers without building millions of Python lists."""
+    from .autorigpro import _update_collection
+    mesh = obj.data
+    digest = hashlib.sha256()
+    for collection, attribute, typecode, stride in (
+        (mesh.vertices, "co", "f", 3),
+        (mesh.edges, "vertices", "i", 2),
+        (mesh.loops, "vertex_index", "i", 1),
+        (mesh.polygons, "loop_start", "i", 1),
+        (mesh.polygons, "loop_total", "i", 1),
+        (mesh.polygons, "material_index", "i", 1),
+        (mesh.polygons, "use_smooth", "b", 1),
+        (mesh.edges, "use_seam", "b", 1),
+        (mesh.edges, "use_edge_sharp", "b", 1),
+    ):
+        _update_collection(digest, collection, attribute, len(collection), typecode, stride)
+    for layer in mesh.uv_layers:
+        digest.update(layer.name.encode("utf-8") + b"\0")
+        _update_collection(digest, layer.data, "uv", len(layer.data), "f", 2)
+    digest.update(json.dumps([g.name for g in obj.vertex_groups]).encode("utf-8"))
+    if obj.vertex_groups:
+        counts, groups, weights = array("I"), array("I"), array("f")
+        for vertex in mesh.vertices:
+            counts.append(len(vertex.groups))
+            for assignment in vertex.groups:
+                groups.append(assignment.group)
+                weights.append(assignment.weight)
+            if len(groups) > 8000000:
+                fail("scene_limit", "Snapshot skin data exceeds 8000000 assignments.")
+        for values in (counts, groups, weights):
+            digest.update(memoryview(values).cast("B"))
+    return digest.hexdigest()
+
+
+def scene_revision(include_mesh_geometry=True):
     scene = bpy.context.scene
     if len(scene.objects) > 2000:
         fail("scene_limit", "Creative snapshots support at most 2000 objects.")
@@ -558,6 +599,7 @@ def scene_revision():
         if hasattr(scene, kind):
             state[kind] = property_values(getattr(scene, kind))
     vertex_total = 0
+    face_total = edge_total = loop_total = 0
     for obj in scene.objects:
         entry = {
             "name": obj.name,
@@ -577,19 +619,22 @@ def scene_revision():
             "action": action_curves(obj.animation_data.action if obj.animation_data else None),
         }
         if obj.type == "MESH":
-            vertex_total += len(obj.data.vertices)
-            if vertex_total > 500000:
-                fail("scene_limit", "Snapshot geometry exceeds 500000 source vertices.")
-            entry["geometry"] = [
-                [list(v.co) for v in obj.data.vertices],
-                [list(p.vertices) for p in obj.data.polygons],
-            ]
             entry["materials"] = [m.name if m else None for m in obj.data.materials]
-            entry["uvs"] = [
-                [layer.name, [list(loop.uv) for loop in layer.data]] for layer in obj.data.uv_layers
-            ]
-            entry["face_settings"] = [[p.material_index, p.use_smooth] for p in obj.data.polygons]
-            entry["edge_settings"] = [[e.use_seam, e.use_edge_sharp] for e in obj.data.edges]
+            if include_mesh_geometry:
+                vertex_total += len(obj.data.vertices)
+                face_total += len(obj.data.polygons)
+                edge_total += len(obj.data.edges)
+                loop_total += len(obj.data.loops)
+                if (vertex_total > 1000000 or face_total > 2000000
+                        or edge_total > 3000000 or loop_total > 6000000):
+                    fail("scene_limit", "Snapshot geometry exceeds 1M vertices, 2M faces, 3M edges or 6M loops.")
+                entry["geometry_hash"] = mesh_revision(obj)
+        elif obj.type == "ARMATURE":
+            from .autorigpro import _target_revision
+            if len(obj.data.bones) > 256:
+                fail("scene_limit", "Snapshot armatures support at most 256 bones.")
+            entry["rest"] = _target_revision(obj, [])
+            entry["pose"] = [[b.name, [list(row) for row in b.matrix_basis]] for b in obj.pose.bones]
         elif obj.type in {"CURVE", "SURFACE"}:
             entry["data"] = property_values(obj.data)
             entry["splines"] = [
@@ -619,6 +664,9 @@ class CreativeAutomation:
         self.root = Path(root)
         self.previews = {}
         self.jobs = {}
+        self.images = ImageStore()
+        from .arp_reference import ARPReferenceEditor
+        self.arp_reference = ARPReferenceEditor()
 
     def validate(self, request):
         if not isinstance(request, dict) or set(request) - REQUEST_FIELDS:
@@ -874,6 +922,8 @@ class CreativeAutomation:
         return request
 
     def preview(self, request):
+        if isinstance(request, dict) and request.get("type") == "arp_reference_bones":
+            return self.arp_reference.preview(request)
         request = json.loads(json.dumps(self.validate(request), allow_nan=False))
         now = time.monotonic()
         self.previews = {k: v for k, v in self.previews.items() if v["expires"] > now}
@@ -895,6 +945,8 @@ class CreativeAutomation:
         }
 
     def apply(self, preview_id, confirmation):
+        if isinstance(preview_id, str) and preview_id.startswith("arpref_"):
+            return self.arp_reference.apply(preview_id, confirmation)
         if not isinstance(preview_id, str) or confirmation != preview_id:
             fail("confirmation_required", "confirmation must equal the reviewed preview_id.")
         plan = self.previews.pop(preview_id, None)
@@ -1324,6 +1376,8 @@ class CreativeAutomation:
             "width": scene.render.resolution_x * scene.render.resolution_percentage // 100,
             "height": scene.render.resolution_y * scene.render.resolution_percentage // 100,
             "cancelled": False,
+            "scene": scene.name,
+            "created_monotonic": time.monotonic(),
         }
         receipt = {
             "job_id": pid,
@@ -1385,6 +1439,66 @@ class CreativeAutomation:
             "decode_verified": False,
         }
         return info
+
+    def render_image(self, job_id, frame=None):
+        """Read only files created for a successful job owned by this adapter lifetime."""
+        if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            raise ImageError("invalid_arguments", "Use an exact render job ID.")
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise ImageError("job_not_found", "Render job is not owned by this adapter lifetime.")
+        if time.monotonic()-job.get("created_monotonic", 0) > 86400:
+            raise ImageError("job_expired", "Render image retrieval expired after 24 hours.")
+        if job["cancelled"]:
+            raise ImageError("render_cancelled", "The render job was cancelled.")
+        code = job["process"].poll()
+        if code is None:
+            raise ImageError("render_incomplete", "The render job is still running.")
+        if code != 0:
+            raise ImageError("render_failed", "The render process did not complete successfully.")
+        frame = job["start"] if frame is None else frame
+        if type(frame) is not int or not job["start"] <= frame <= job["end"]:
+            raise ImageError("invalid_arguments", "Frame is outside this job's range.")
+        folder = job["folder"]
+        try:
+            folder_info, root_info = folder.lstat(), self.root.lstat()
+        except OSError:
+            raise ImageError("render_incomplete", "The private render directory is unavailable.") from None
+        if (folder.name != job_id or folder.is_symlink() or self.root.is_symlink()
+                or folder.resolve().parent != self.root.resolve()
+                or getattr(folder_info, "st_file_attributes", 0) & 0x400
+                or getattr(root_info, "st_file_attributes", 0) & 0x400):
+            raise ImageError("image_access_denied", "Render directory ownership is invalid.")
+        selected = None
+        began = time.monotonic()
+        for index in range(job["start"], job["end"]+1):
+            if time.monotonic()-began > 5:
+                raise ImageError("image_timeout", "Render frame inspection exceeded its time budget.")
+            path = folder / f"frame_{index:04d}.png"
+            try:
+                before = path.lstat()
+                if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or path.is_symlink()
+                        or getattr(before, "st_file_attributes", 0) & 0x400
+                        or path.resolve().parent != folder.resolve()):
+                    raise ImageError("image_access_denied", "Render frame is not a private regular file.")
+                if not 33 <= before.st_size <= MAX_IMAGE_BYTES:
+                    raise ImageError("image_too_large", "Render frame exceeds bounded retrieval limits.")
+                flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                with os.fdopen(os.open(path, flags), "rb") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if (opened.st_ino, opened.st_dev, opened.st_size) != (before.st_ino, before.st_dev, before.st_size):
+                        raise ImageError("image_access_denied", "Render frame identity changed.")
+                    data = stream.read(MAX_IMAGE_BYTES+1) if index == frame else stream.read(33)
+                    if len(data) > MAX_IMAGE_BYTES or png_dimensions(data) != (job["width"], job["height"]):
+                        raise ImageError("invalid_image", "Render frame dimensions differ from its job.")
+                    if index == frame:
+                        selected = data
+            except FileNotFoundError:
+                raise ImageError("render_incomplete", "An expected render frame is missing.") from None
+            except OSError:
+                raise ImageError("image_access_denied", "Render frame could not be read safely.") from None
+        return self.images.add(selected, {"scene": job["scene"], "view": "render",
+            "capture_method": "render_job", "job_id": job_id, "frame": frame})
 
     def cancel_job(self, job_id, confirmation):
         if confirmation != job_id:

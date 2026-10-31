@@ -18,6 +18,14 @@ from pydantic import Field
 from server.core.actors import ActorDeletePreview, ActorPropertyEdit
 from server.core.assets import AssetPropertyEdit
 from server.core.blender_creative import BlenderCreativeRequest, BlenderTarget
+from server.core.blender_autorigpro import AutoRigProRequest
+from server.core.blender_images import (
+    ImageFormat,
+    View,
+    ViewFraming,
+    ViewportRequest,
+    image_content,
+)
 from server.core.blueprint_inspection import (
     BlueprintExecutionTraceRequest,
     BlueprintGraphListRequest,
@@ -25,6 +33,11 @@ from server.core.blueprint_inspection import (
     BlueprintNodeInspectRequest,
 )
 from server.core.blueprint_patches import BlueprintGraphPatchRequest
+from server.core.blueprint_tests import (
+    BlueprintTestPreviewId,
+    BlueprintTestPreviewRequest,
+    BlueprintTestRunId,
+)
 from server.core.collision import CollisionQueryRequest
 from server.core.connection_monitor import connection_monitor_lifespan
 from server.core.connections import BridgeError, ConnectionManager
@@ -466,6 +479,54 @@ async def unreal_get_selected_actors(
 async def blender_scene_info(session_id: str | None = None) -> dict[str, Any]:
     """Read Blender version, active file, scene, object summary, and frame settings."""
     return await connections.dispatch("blender", "scene_info", session_id)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_capture_viewport(
+    session_id: str | None = None, view: View = "current",
+    width: Annotated[int, Field(ge=64, le=1600)] = 1024,
+    height: Annotated[int, Field(ge=64, le=1600)] = 768,
+    image_format: ImageFormat = "jpeg", framing: ViewFraming | None = None,
+    include_overlays: bool = False,
+) -> Any:
+    """Return actual GPU viewport pixels as an MCP image, preserving the user's view.
+
+    Canonical front/rear/left/right orthographic and three_quarter perspective views
+    require a common framing center and vertical_span in Blender units. Current
+    uses the largest active-scene 3D viewport. GUI/main-thread only; rendered viewport
+    shading requires a render job. PNG/JPEG output is bounded to 710 KB. Receiving
+    pixels does not establish visual reference matching.
+    """
+    from pydantic import ValidationError
+    try:
+        request = ViewportRequest(view=view, width=width, height=height, framing=framing,
+                                  include_overlays=include_overlays)
+    except ValidationError:
+        return {"ok": False, "error": {"code": "invalid_arguments",
+                "message": "Use valid dimensions and explicit framing for canonical views."}}
+    return await image_content(connections, "viewport_capture", request.model_dump(exclude_none=True),
+                               session_id, image_format, width, height)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_get_render_image(
+    job_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")], session_id: str,
+    frame: Annotated[int, Field(ge=-100000, le=100000)] | None = None,
+    width: Annotated[int, Field(ge=64, le=1600)] = 1280,
+    height: Annotated[int, Field(ge=64, le=1600)] = 1280,
+    image_format: ImageFormat = "jpeg",
+) -> Any:
+    """Return a decoded completed frame owned by this adapter as an MCP image.
+
+    No filesystem paths are accepted. Defaults to the first frame. Ownership lasts
+    for this adapter lifetime; retrieval expires after 24h. Status is unchanged.
+    Images are verified, resized and bounded in the host before MCP delivery.
+    """
+    args: dict[str, Any] = {"job_id": job_id}
+    if frame is not None:
+        args["frame"] = frame
+    return await image_content(connections, "render_image", args, session_id,
+                               image_format, width, height)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -1351,6 +1412,44 @@ async def unreal_apply_blueprint_graph_patch(
 
 
 @mcp.tool(annotations=PREVIEW)
+async def unreal_preview_blueprint_test(
+    request: BlueprintTestPreviewRequest, session_id: str
+) -> dict[str, Any]:
+    """Preview one of two exact ForgeMCP disposable Blueprint automation tests.
+
+    Test names are selected from a fixed allowlist; arbitrary Automation Framework
+    tests, console commands and Python execution are not accepted.
+    """
+    return await connections.dispatch(
+        "unreal", "blueprint_test_preview", session_id, request.model_dump()
+    )
+
+
+@mcp.tool(annotations=MUTATION)
+async def unreal_start_blueprint_test(
+    request: BlueprintTestPreviewId, session_id: str
+) -> dict[str, Any]:
+    """Start the exact reviewed disposable Blueprint test once.
+
+    Confirmation must equal preview_id. Poll unreal_blueprint_test_status using
+    the returned run_id to collect completion, diagnostics and evidence path.
+    """
+    return await connections.dispatch(
+        "unreal", "blueprint_test_start", session_id, request.model_dump()
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def unreal_blueprint_test_status(
+    request: BlueprintTestRunId, session_id: str
+) -> dict[str, Any]:
+    """Read the current or completed result of one exact ForgeMCP Blueprint test run."""
+    return await connections.dispatch(
+        "unreal", "blueprint_test_status", session_id, request.model_dump()
+    )
+
+
+@mcp.tool(annotations=PREVIEW)
 async def unreal_preview_blueprint(recipe: BlueprintRecipe, session_id: str) -> dict[str, Any]:
     """Preview creation of a new actor Blueprint, GAS component, members and graph.
 
@@ -1562,6 +1661,57 @@ async def blender_inspect_object(name: str, session_id: str) -> dict[str, Any]:
 
 
 @mcp.tool(annotations=READ_ONLY)
+async def blender_inspect_mesh_topology(name: str, session_id: str) -> dict[str, Any]:
+    """Inspect source connectivity, face valence, boundaries, degeneracy and symmetry candidates.
+
+    Synchronous compatibility path bounded to 100k vertices, 300k edges, 200k faces
+    and 600k corners. Use the diagnostic job tools for configurable high-capacity
+    analysis. Counts do not prove self-intersection, useful edge flow, or deformation.
+    """
+    return await connections.dispatch("blender", "mesh_topology_info", session_id, {"name": name})
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_start_mesh_topology_diagnostic(
+    name: Annotated[str, Field(min_length=1, max_length=256)],
+    session_id: str,
+    include_evaluated: Annotated[bool, Field(strict=True)] = False,
+    include_duplicate_detection: Annotated[bool, Field(strict=True)] = False,
+) -> dict[str, Any]:
+    """Start a cancellable, read-only Blender topology diagnostic job.
+
+    The four independent geometry capacities are configurable in Blender add-on
+    preferences and have hard ceilings of 5,000,000 elements each. Poll the returned
+    job ID with `blender_mesh_topology_diagnostic_status`.
+    """
+    return await connections.dispatch("blender", "mesh_topology_job_start", session_id, {
+        "name": name,
+        "include_evaluated": include_evaluated,
+        "include_duplicate_detection": include_duplicate_detection,
+    })
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_mesh_topology_diagnostic_status(
+    job_id: Annotated[str, Field(min_length=32, max_length=32)], session_id: str
+) -> dict[str, Any]:
+    """Read progress or the compact result of a Blender topology diagnostic job."""
+    return await connections.dispatch("blender", "mesh_topology_job_status", session_id,
+                                      {"job_id": job_id})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_cancel_mesh_topology_diagnostic(
+    job_id: Annotated[str, Field(min_length=32, max_length=32)],
+    confirmation: Annotated[str, Field(min_length=32, max_length=32)],
+    session_id: str,
+) -> dict[str, Any]:
+    """Request cooperative cancellation; confirmation must equal the inspected job ID."""
+    return await connections.dispatch("blender", "mesh_topology_job_cancel", session_id,
+                                      {"job_id": job_id, "confirmation": confirmation})
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def blender_list_commands(session_id: str, query: Annotated[str, Field(max_length=128)] = "",
                                 offset: Annotated[int, Field(ge=0)] = 0,
                                 limit: Annotated[int, Field(ge=1, le=200)] = 100) -> dict[str, Any]:
@@ -1630,6 +1780,30 @@ async def blender_apply_creative(preview_id: str, confirmation: str, session_id:
                                       {"preview_id": preview_id, "confirmation": confirmation})
 
 
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_autorigpro(request: AutoRigProRequest, session_id: str) -> dict[str, Any]:
+    """Preview one allowlisted Auto-Rig Pro operation against an explicit local armature.
+
+    Requires the enabled add-on's loaded version metadata and runtime operator schema.
+    Auto-Rig Pro must already be installed in the selected Blender session. The plan
+    reports the expected scene effects; no scene changes occur until apply.
+    """
+    return await connections.dispatch("blender", "autorigpro_preview", session_id,
+                                      {"request": request.model_dump()})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_autorigpro(preview_id: str, confirmation: str, session_id: str) -> dict[str, Any]:
+    """Apply one reviewed Auto-Rig Pro operation using its exact preview ID.
+
+    This can generate rig objects or alter mesh weights/modifiers depending on the
+    reviewed action. It does not save the active .blend; inspect the returned scene
+    summary before deciding whether to save or continue.
+    """
+    return await connections.dispatch("blender", "autorigpro_apply", session_id,
+                                      {"preview_id": preview_id, "confirmation": confirmation})
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def blender_render_job_status(job_id: str, session_id: str) -> dict[str, Any]:
     """Inspect a render process, expected frame count, PNG dimensions, output and log paths.
@@ -1667,12 +1841,12 @@ async def blender_inspect_animation(
 async def blender_inspect_mesh_geometry(
     name: str,
     session_id: str,
-    vertex_start: Annotated[int, Field(ge=0)] = 0,
-    vertex_count: Annotated[int, Field(ge=1, le=256)] = 128,
-    face_start: Annotated[int, Field(ge=0)] = 0,
-    face_count: Annotated[int, Field(ge=1, le=256)] = 128,
+    vertex_start: Annotated[int, Field(strict=True, ge=0, le=5_000_000)] = 0,
+    vertex_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 128,
+    face_start: Annotated[int, Field(strict=True, ge=0, le=5_000_000)] = 0,
+    face_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 128,
 ) -> dict[str, Any]:
-    """Inspect a paged mesh vertex and face snapshot from the active Blender scene."""
+    """Inspect bounded pages; high-valence face corners have their own page tool."""
     return await connections.dispatch("blender", "mesh_geometry_info", session_id, {
         "name": name, "vertex_start": vertex_start, "vertex_count": vertex_count,
         "face_start": face_start, "face_count": face_count,
@@ -1683,12 +1857,29 @@ async def blender_inspect_mesh_geometry(
 async def blender_inspect_mesh_edges(
     name: str,
     session_id: str,
-    edge_start: Annotated[int, Field(ge=0)] = 0,
-    edge_count: Annotated[int, Field(ge=1, le=256)] = 128,
+    edge_start: Annotated[int, Field(strict=True, ge=0, le=5_000_000)] = 0,
+    edge_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 128,
 ) -> dict[str, Any]:
     """Inspect indexed mesh edges and their seam/sharp flags in bounded pages."""
     return await connections.dispatch("blender", "mesh_edge_info", session_id, {
         "name": name, "edge_start": edge_start, "edge_count": edge_count,
+    })
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_inspect_mesh_face_vertices(
+    name: Annotated[str, Field(min_length=1, max_length=256)],
+    face_index: Annotated[int, Field(strict=True, ge=0, le=4_999_999)],
+    session_id: str,
+    corner_start: Annotated[int, Field(strict=True, ge=0, le=15_000_000)] = 0,
+    corner_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 128,
+) -> dict[str, Any]:
+    """Page the vertex indices of one high-valence face without exceeding transport limits."""
+    return await connections.dispatch("blender", "mesh_face_vertices_info", session_id, {
+        "name": name,
+        "face_index": face_index,
+        "corner_start": corner_start,
+        "corner_count": corner_count,
     })
 
 
@@ -1725,6 +1916,8 @@ async def blender_inspect_rig(
 
     Evaluation is bounded to 256 bones, 32 meshes and 100000 total mesh vertices.
     Reports up to 256 world-space positions per mesh plus full bounds/counts.
+    Optional weight audits scan up to 1000000 vertices and 8000000 assignments,
+    reporting per-bone coverage, unweighted vertices and non-normalized weights.
     Includes the modifier stack; output vertex indices need not match source.
     Does not change the scene frame or retain temporary evaluated mesh data.
     """

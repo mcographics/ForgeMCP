@@ -40,8 +40,9 @@ Suggested images, when they can be supplied or opened for review:
 5. Versus reference (if a reference task)
 
 Use ForgeMCP inspection for structural checks. Claim visual review only when an actual
-render or screenshot was available; ForgeMCP does not expose viewport screenshot
-capture, and render-job status alone does not prove appearance.
+render or screenshot was received and inspected. Use `blender_capture_viewport` or
+`blender_get_render_image` for actual MCP image content; render-job status alone does
+not prove appearance. Verify source connectivity/topology with `blender_inspect_mesh_topology`.
 
 ## Checklists (load as needed)
 

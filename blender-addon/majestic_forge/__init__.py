@@ -19,22 +19,31 @@ import bpy.utils.previews
 # Blender can replace an installed package while retaining its child modules.
 # Reload dependencies first so updates cannot mix old helpers with new imports.
 # Blender unregisters an enabled add-on before reloading its package.
-for _module_name in ("security", "materials", "automation", "creative", "skinning", "rigging", "exporting", "importing", "transfer_ui"):
+for _module_name in ("security", "materials", "geometry_capacity", "automation", "visual", "topology", "autorigpro", "arp_reference", "creative", "skinning", "rigging", "exporting", "importing", "transfer_ui"):
     _cached_module = sys.modules.get(f"{__name__}.{_module_name}")
     if _cached_module is not None:
         importlib.reload(_cached_module)
 
-from . import creative, transfer_ui
+from . import autorigpro, creative, topology, transfer_ui, visual
 from .automation import (
     RecipeError,
     SceneAutomation,
     animation_info,
     mesh_edge_info,
+    mesh_face_vertices_info,
     mesh_geometry_info,
     mesh_uv_info,
     object_info,
 )
 from .exporting import StaticMeshExporter
+from .geometry_capacity import (
+    DEFAULT_DIAGNOSTIC_MEMORY_MIB,
+    MAX_DIAGNOSTIC_MEMORY_MIB,
+    MAX_DIAGNOSTIC_SECONDS,
+    MAX_GEOMETRY_ELEMENTS,
+    MIN_DIAGNOSTIC_MEMORY_MIB,
+    GeometryLimits,
+)
 from .importing import StaticMeshImporter
 from .materials import material_info
 from .rigging import rig_info
@@ -44,7 +53,7 @@ from .skinning import skin_info
 bl_info = {
     "name": "ForgeMCP",
     "author": "Majestic Creations",
-    "version": (0, 2, 36),
+    "version": (0, 2, 49),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > ForgeMCP; Preferences > Add-ons",
     "description": "Authenticated native inspection and reviewed scene recipes for ForgeMCP",
@@ -54,7 +63,7 @@ _bridge = None
 _ui_registered = False
 _exit_registered = False
 _next_redraw = 0.0
-ADDON_VERSION = "0.2.36-alpha.1"
+ADDON_VERSION = "0.2.49-alpha.1"
 BRIDGE_PROTOCOL_VERSION = 1
 TRANSFER_CONTRACT_VERSION = 1
 _logo_previews = None
@@ -151,6 +160,9 @@ class Bridge:
         self.exporter = StaticMeshExporter(root / "transfers" / self.session_id)
         self.importer = StaticMeshImporter(root / "transfers" / self.session_id)
         self.creative = creative.CreativeAutomation(root / "renders" / self.session_id)
+        self.autorigpro = autorigpro.AutoRigProAutomation()
+        self.images = self.creative.images
+        self.topology_jobs = topology.TopologyJobManager()
         data = {
             "protocol_version": BRIDGE_PROTOCOL_VERSION,
             "session_id": self.session_id,
@@ -200,6 +212,56 @@ class Bridge:
                     "read_only": False,
                     "capabilities": ["scene_info", "object_info", "animation_info", "mesh_geometry_info", "mesh_edge_info", "mesh_uv_info", "material_info", "rig_info", "skin_info", "scene_preview", "scene_apply", "export_preview", "export_apply", "binding_info", "binding_commit_preview", "binding_commit_apply", "import_preview", "import_apply", "command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel"],
                 }
+                data["capabilities"].extend([
+                    "viewport_capture", "render_image", "image_chunk", "image_release",
+                    "mesh_topology_info", "mesh_face_vertices_info",
+                    "mesh_topology_job_start", "mesh_topology_job_status",
+                    "mesh_topology_job_cancel",
+                    "autorigpro_preview", "autorigpro_apply",
+                ])
+            elif command == "viewport_capture":
+                data = visual.capture_viewport(request.get("args", {}), self.images)
+            elif command == "mesh_face_vertices_info":
+                args = request.get("args", {})
+                if (set(args) - {"name", "face_index", "corner_start", "corner_count"}
+                        or not {"name", "face_index"} <= set(args)):
+                    raise RecipeError("invalid_arguments", "Expected a mesh name, face index, and bounded corner page.")
+                data = mesh_face_vertices_info(
+                    args["name"], args["face_index"], args.get("corner_start", 0),
+                    args.get("corner_count", 128),
+                )
+            elif command in {"mesh_topology_job_start", "mesh_topology_job_status", "mesh_topology_job_cancel"}:
+                args = request.get("args", {})
+                if command == "mesh_topology_job_start":
+                    if (set(args) - {"name", "include_evaluated", "include_duplicate_detection"}
+                            or "name" not in args):
+                        raise RecipeError("invalid_arguments", "Expected a mesh name and optional topology diagnostic flags.")
+                    preferences = _preferences(bpy.context)
+                    limits = GeometryLimits.from_preferences(preferences)
+                    data = self.topology_jobs.start(
+                        args["name"], limits,
+                        include_evaluated=args.get("include_evaluated", False),
+                        include_duplicate_detection=args.get("include_duplicate_detection", False),
+                    )
+                elif command == "mesh_topology_job_status" and set(args) == {"job_id"}:
+                    data = self.topology_jobs.status(args["job_id"])
+                elif command == "mesh_topology_job_cancel" and set(args) == {"job_id", "confirmation"}:
+                    data = self.topology_jobs.cancel(args["job_id"], args["confirmation"])
+                else:
+                    raise RecipeError("invalid_arguments", "Expected exact topology diagnostic job fields.")
+            elif command in {"image_chunk", "image_release", "render_image", "mesh_topology_info"}:
+                args = request.get("args", {})
+                if command == "image_chunk" and set(args) == {"capture_id", "offset", "length"}:
+                    data = self.images.chunk(**args)
+                elif command == "image_release" and set(args) == {"capture_id"}:
+                    data = self.images.release(**args)
+                elif command == "render_image" and set(args) in ({"job_id"}, {"job_id", "frame"}):
+                    data = self.creative.render_image(**args)
+                elif command == "mesh_topology_info" and set(args) == {"name"}:
+                    from .topology import mesh_topology_info
+                    data = mesh_topology_info(**args)
+                else:
+                    raise RecipeError("invalid_arguments", "Expected exact image/topology command fields.")
             elif command == "scene_info":
                 scene = bpy.context.scene
                 if scene is None:
@@ -280,7 +342,7 @@ class Bridge:
             elif command == "scene_apply":
                 args = request.get("args", {})
                 data = self.automation.apply(args.get("preview_id"), args.get("confirmation"))
-            elif command in {"command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel"}:
+            elif command in {"command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel", "autorigpro_preview", "autorigpro_apply"}:
                 args = request.get("args", {})
                 functions = {
                     "command_catalog": (creative.list_commands, {"query", "offset", "limit"}),
@@ -292,6 +354,8 @@ class Bridge:
                     "creative_apply": (self.creative.apply, {"preview_id", "confirmation"}),
                     "render_job_info": (self.creative.job_info, {"job_id"}),
                     "render_job_cancel": (self.creative.cancel_job, {"job_id", "confirmation"}),
+                    "autorigpro_preview": (self.autorigpro.preview, {"request"}),
+                    "autorigpro_apply": (self.autorigpro.apply, {"preview_id", "confirmation"}),
                 }
                 function, fields = functions[command]
                 optional = command in {"command_catalog", "rna_catalog"}
@@ -334,7 +398,7 @@ class Bridge:
             else:
                 return self.error(request_id, "command_not_allowed", "Command is not allowlisted.")
             return {"ok": True, "request_id": request_id, "data": data}
-        except RecipeError as error:
+        except (RecipeError, visual.ImageError) as error:
             return self.error(request_id, error.code, str(error))
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return self.error(
@@ -351,6 +415,7 @@ class Bridge:
 
     def tick(self):
         # Invoked by bpy.app.timers on Blender's main thread. No background bpy access.
+        self.images.expire()
         for _ in range(max(0, 16 - len(self.clients))):
             try:
                 client, _ = self.listener.accept()
@@ -405,9 +470,12 @@ class Bridge:
             if close:
                 client["socket"].close()
                 self.clients.remove(client)
+        self.topology_jobs.tick()
         return 0.02
 
     def close(self):
+        self.topology_jobs.close()
+        self.images.close()
         for client in self.clients:
             client["socket"].close()
         self.clients.clear()
@@ -465,9 +533,60 @@ class MAJESTICFORGE_Preferences(bpy.types.AddonPreferences):
         default=True,
     )
 
+    geometry_max_vertices: bpy.props.IntProperty(
+        name="Maximum vertices",
+        description="Read-only mesh inspection capacity per mesh",
+        default=MAX_GEOMETRY_ELEMENTS,
+        min=1,
+        max=MAX_GEOMETRY_ELEMENTS,
+    )
+    geometry_max_edges: bpy.props.IntProperty(
+        name="Maximum edges",
+        description="Read-only mesh inspection capacity per mesh",
+        default=MAX_GEOMETRY_ELEMENTS,
+        min=1,
+        max=MAX_GEOMETRY_ELEMENTS,
+    )
+    geometry_max_faces: bpy.props.IntProperty(
+        name="Maximum faces",
+        description="Read-only mesh inspection capacity per mesh",
+        default=MAX_GEOMETRY_ELEMENTS,
+        min=1,
+        max=MAX_GEOMETRY_ELEMENTS,
+    )
+    geometry_max_evaluated_triangles: bpy.props.IntProperty(
+        name="Maximum evaluated triangles",
+        description="Read-only evaluated mesh triangle capacity per mesh",
+        default=MAX_GEOMETRY_ELEMENTS,
+        min=1,
+        max=MAX_GEOMETRY_ELEMENTS,
+    )
+    geometry_diagnostic_memory_mib: bpy.props.IntProperty(
+        name="Topology working memory (MiB)",
+        description="Maximum estimated transient memory for one topology diagnostic",
+        default=DEFAULT_DIAGNOSTIC_MEMORY_MIB,
+        min=MIN_DIAGNOSTIC_MEMORY_MIB,
+        max=MAX_DIAGNOSTIC_MEMORY_MIB,
+    )
+    geometry_diagnostic_time_seconds: bpy.props.IntProperty(
+        name="Topology time budget (seconds)",
+        description="Maximum worker time for one topology diagnostic",
+        default=MAX_DIAGNOSTIC_SECONDS,
+        min=1,
+        max=MAX_DIAGNOSTIC_SECONDS,
+    )
+
     def draw(self, context):
         _draw_logo(self.layout)
         self.layout.prop(self, "auto_start")
+        box = self.layout.box()
+        box.label(text="Read-only geometry inspection capacities")
+        for field in (
+            "geometry_max_vertices", "geometry_max_edges", "geometry_max_faces",
+            "geometry_max_evaluated_triangles", "geometry_diagnostic_memory_mib",
+            "geometry_diagnostic_time_seconds",
+        ):
+            box.prop(self, field)
         self.layout.label(text="Open the 3D Viewport sidebar (N) > ForgeMCP.")
 
 

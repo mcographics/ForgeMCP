@@ -11,7 +11,7 @@ public class MajesticForge : ModuleRules
         PrivateDependencyModuleNames.AddRange(new string[] {
             "Foliage", "Landscape", "Core", "CoreUObject", "Engine", "PhysicsCore", "UnrealEd", "Json", "Sockets", "Networking", "BlueprintGraph",
             "Slate", "SlateCore", "InputCore", "ToolMenus", "Projects", "KismetCompiler", "AssetRegistry", "LevelEditor", "EditorFramework",
-            "GameplayAbilities", "GameplayTags", "GameplayTasks", "MajesticForgeRuntime", "WebBrowser",
+            "GameplayAbilities", "GameplayTags", "GameplayTasks", "MajesticForgeRuntime", "WebBrowser", "AutomationTest",
             "MeshDescription", "StaticMeshDescription", "InterchangeEngine", "ContentBrowser", "MaterialEditor", "RHI", "RenderCore", "ImageWrapper", "UMG", "UMGEditor"
         });
         if (Target.Platform == UnrealTargetPlatform.Win64)
