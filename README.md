@@ -133,6 +133,18 @@ been published or validated in the interactive Blender UI or other Blender versi
 See [visual feedback and modeling capabilities](docs/blender_visual_feedback.md) for
 contracts, limits, acceptance evidence and remaining gaps. The 94 upstream production
 skills and their credit to Arjun Shukla remain preserved.
+The source adds an analyze-only `blender_analyze_mesh` job, a conservative
+`blender_mesh_auto_repair` job, and a collapsed Mesh Repair sidebar panel. Diagnostics
+include closed-shell orientation candidates, transform determinant interpretation,
+bounded duplicate-face/edge scans, and tessellated triangle quality. Automatic edits
+include degenerate-face and isolated-vertex cleanup plus narrowly gated winding
+correction for one closed manifold component on static, unrigged meshes. Consistently
+inward, open, multi-component, rigged, incomplete-scan, and otherwise ambiguous assets
+remain review-only. See the [mesh repair contract](docs/blender_mesh_repair.md). The
+source and background fixture checks do not prove that an installed add-on or running
+MCP client has loaded these changes.
+See [Blender sidebar diagnostics and LiveMotion UI](docs/blender_sidebar.md) for the
+compact banner, separate bridge/host status semantics, and disabled LiveMotion scaffold.
 The [October 29 development report](ForgeMCP_Encyclopedia/03_Development_Reports/ForgeMCP_Blender_Visual_Feedback_Upgrade_2026-10-29.md)
 separates source implementation, automated checks and disposable live acceptance.
 The [installed activation and mannequin experiment report](ForgeMCP_Encyclopedia/03_Development_Reports/ForgeMCP_Genesis_Mannequin_Visual_Test_2026-10-29.md)

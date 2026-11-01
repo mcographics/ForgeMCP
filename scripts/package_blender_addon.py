@@ -18,13 +18,17 @@ MODULES = (
     "exporting.py",
     "importing.py",
     "materials.py",
+    "mesh_repair.py",
     "rigging.py",
     "security.py",
     "transfer_ui.py",
     "skinning.py",
     "topology.py",
+    "ui_diagnostics.py",
+    "ui_mesh_repair.py",
     "visual.py",
 )
+RESOURCES = ("resources/logo.png", "resources/banner.png")
 
 
 def main():
@@ -50,7 +54,8 @@ def main():
     for name, data in payloads.items():
         ast.parse(data, filename=name)
     payloads["LICENSE.txt"] = (root / "LICENSE").read_bytes()
-    payloads["resources/logo.png"] = (source / "resources" / "logo.png").read_bytes()
+    for name in RESOURCES:
+        payloads[name] = (source / name).read_bytes()
     artifacts = root / "Artifacts"
     artifacts.mkdir(exist_ok=True)
     destination = artifacts / f"ForgeMCP-Blender-Addon-{release}.zip"

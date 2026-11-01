@@ -1,6 +1,7 @@
 from pathlib import Path
 
 ADDON_SOURCE = Path(__file__).resolve().parents[1] / "blender-addon" / "majestic_forge" / "__init__.py"
+TRANSFER_SOURCE = Path(__file__).resolve().parents[1] / "blender-addon" / "majestic_forge" / "transfer_ui.py"
 
 
 def test_blender_release_advertises_compatible_protocol_and_bidirectional_transfer():
@@ -14,5 +15,13 @@ def test_blender_release_advertises_compatible_protocol_and_bidirectional_transf
     assert '"transfer_contract_version": TRANSFER_CONTRACT_VERSION' in source
     for capability in ("export_preview", "export_apply", "import_preview", "import_apply"):
         assert f'"{capability}"' in source
-    assert 'text="Bridge running"' in source
-    assert '"Last authenticated request:' in source
+    assert 'text="Connection Diagnostics"' in source
+    assert '"Adapter: Authenticated local TCP"' in source
+    assert "connection_diagnostic_labels" in source
+    assert 'bl_label = "Advanced Diagnostics"' in source
+    assert 'bl_label = "LiveMotion"' in source
+    assert 'bl_label = "Settings"' in source
+    assert 'scale=10.0)' in source
+    assert '"Last auth request:' in source
+    transfer = TRANSFER_SOURCE.read_text(encoding="utf-8")
+    assert 'bl_label = "Send to Unreal"' in transfer

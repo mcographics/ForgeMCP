@@ -97,9 +97,15 @@ def _snapshot():
 def test_topology_report_counts_required_integrity_conditions_compactly():
     report = topology.analyze_mesh_snapshot(_snapshot())
     assert report["boundary_edges"] == 3
+    assert report["boundary_edge_sample"] == [1, 2, 3]
+    assert report["boundary_loop_count"] == 0
+    assert report["boundary_chain_component_count"] == 1
     assert report["loose_edges"] == report["wire_edges"] == 1
+    assert report["wire_edge_sample"] == [4]
     assert report["loose_vertices"] == 1
+    assert report["loose_vertex_sample"] == [6]
     assert report["overconnected_edges"] == 1
+    assert report["overconnected_edge_sample"] == [0]
     assert report["non_manifold_edges"] == 5
     assert report["degenerate_faces"] == 1
     assert report["degenerate_face_sample"] == [1]
@@ -115,6 +121,42 @@ def test_duplicate_candidate_scan_is_opt_in_and_reports_quantized_candidates():
     assert report["coincident_vertex_candidates"] == 1
     assert report["duplicate_detection_status"] == "completed_candidate_scan"
     assert report["coordinate_quantization"] == 1e-6
+
+
+def test_topology_reports_scale_relative_zero_length_edges():
+    snapshot = _snapshot()
+    snapshot["vertex_coordinates"][15] = 2.0
+    report = topology.analyze_mesh_snapshot(snapshot)
+    assert report["zero_length_edges"] == 1
+    assert report["zero_length_edge_sample"] == [4]
+
+
+def test_non_finite_coordinates_are_reported_and_skip_duplicate_candidates():
+    snapshot = _snapshot()
+    snapshot["vertex_coordinates"][0] = float("nan")
+    report = topology.analyze_mesh_snapshot(snapshot, include_duplicate_detection=True)
+    assert report["non_finite_coordinates"] == 1
+    assert report["non_finite_coordinate_sample"] == [0]
+    assert report["duplicate_detection_status"] == "skipped_non_finite_coordinates"
+
+
+def test_boundary_edges_are_grouped_as_a_closed_loop_without_claiming_a_hole():
+    snapshot = _snapshot()
+    snapshot["faces"] = 1
+    snapshot["corners"] = 4
+    snapshot["triangles"] = 2
+    snapshot["loop_vertices"] = array("i", [0, 1, 2, 3])
+    snapshot["loop_edges"] = array("i", [0, 1, 2, 3])
+    snapshot["polygon_starts"] = array("i", [0])
+    snapshot["polygon_totals"] = array("i", [4])
+    snapshot["polygon_areas"] = array("f", [1.0])
+    snapshot["polygon_materials"] = array("i", [0])
+    snapshot["polygon_smooth"] = array("b", [0])
+    report = topology.analyze_mesh_snapshot(snapshot)
+    assert report["boundary_edges"] == 4
+    assert report["boundary_loop_count"] == 1
+    assert report["boundary_chain_component_count"] == 0
+    assert len(report["boundary_loop_root_sample"]) == 1
 
 
 def test_face_size_histogram_has_a_hard_result_size_bound():

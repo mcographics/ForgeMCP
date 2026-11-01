@@ -22,6 +22,9 @@ TOOLS = {
     "blender_scene_info",
 }
 ADDITIONAL = {
+    "blender_analyze_mesh", "blender_mesh_analysis_status", "blender_cancel_mesh_analysis",
+    "blender_mesh_auto_repair", "blender_mesh_auto_repair_status", "blender_cancel_mesh_auto_repair",
+    "blender_preview_autorigpro", "blender_apply_autorigpro",
     "blender_capture_viewport", "blender_get_render_image", "blender_inspect_mesh_topology",
     "blender_start_mesh_topology_diagnostic", "blender_mesh_topology_diagnostic_status",
     "blender_cancel_mesh_topology_diagnostic", "blender_inspect_mesh_face_vertices",
@@ -176,6 +179,8 @@ async def test_real_stdio_discovery_and_disconnected_tools(tmp_path):
                     "unreal_revoke_landscape_edit_session",
                     "blender_apply_creative", "blender_cancel_render_job",
                     "blender_cancel_mesh_topology_diagnostic",
+                    "blender_mesh_auto_repair", "blender_cancel_mesh_auto_repair",
+                    "blender_cancel_mesh_analysis", "blender_apply_autorigpro",
                     "unreal_apply_landscape", "unreal_cancel_landscape_job",
                     "forge_apply_send_to_blender", "unreal_apply_material", "unreal_apply_material_edits",
                     "unreal_compile_material", "unreal_save_material", "unreal_apply_material_instance",

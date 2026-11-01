@@ -19,12 +19,21 @@ import bpy.utils.previews
 # Blender can replace an installed package while retaining its child modules.
 # Reload dependencies first so updates cannot mix old helpers with new imports.
 # Blender unregisters an enabled add-on before reloading its package.
-for _module_name in ("security", "materials", "geometry_capacity", "automation", "visual", "topology", "autorigpro", "arp_reference", "creative", "skinning", "rigging", "exporting", "importing", "transfer_ui"):
+for _module_name in ("security", "materials", "geometry_capacity", "automation", "visual", "topology", "mesh_repair", "ui_mesh_repair", "autorigpro", "arp_reference", "creative", "skinning", "rigging", "exporting", "importing", "transfer_ui", "ui_diagnostics"):
     _cached_module = sys.modules.get(f"{__name__}.{_module_name}")
     if _cached_module is not None:
         importlib.reload(_cached_module)
 
-from . import autorigpro, creative, topology, transfer_ui, visual
+from . import (
+    autorigpro,
+    creative,
+    mesh_repair,
+    topology,
+    transfer_ui,
+    ui_diagnostics,
+    ui_mesh_repair,
+    visual,
+)
 from .automation import (
     RecipeError,
     SceneAutomation,
@@ -67,6 +76,7 @@ ADDON_VERSION = "0.2.49-alpha.1"
 BRIDGE_PROTOCOL_VERSION = 1
 TRANSFER_CONTRACT_VERSION = 1
 _logo_previews = None
+_banner_previews = None
 
 
 def _load_logo():
@@ -84,6 +94,27 @@ def _load_logo():
 def _draw_logo(layout):
     if _logo_previews is not None:
         layout.template_icon(icon_value=_logo_previews["logo"].icon_id, scale=6.0)
+
+
+def _load_banner():
+    global _banner_previews
+    if _banner_previews is None:
+        previews = bpy.utils.previews.new()
+        try:
+            previews.load(
+                "banner", str(Path(__file__).parent / "resources" / "banner.png"), "IMAGE"
+            )
+        except Exception:
+            bpy.utils.previews.remove(previews)
+            raise
+        _banner_previews = previews
+
+
+def _draw_banner(layout):
+    if _banner_previews is not None:
+        row = layout.row(align=True)
+        row.alignment = "CENTER"
+        row.template_icon(icon_value=_banner_previews["banner"].icon_id, scale=10.0)
 
 
 MAX_REQUEST_BYTES = 512 * 1024
@@ -135,6 +166,7 @@ class Bridge:
     def __init__(self):
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.bind(("127.0.0.1", 0))
+        self.host, self.port = self.listener.getsockname()[:2]
         self.listener.listen(16)
         self.listener.setblocking(False)
         self.clients = []
@@ -163,12 +195,13 @@ class Bridge:
         self.autorigpro = autorigpro.AutoRigProAutomation()
         self.images = self.creative.images
         self.topology_jobs = topology.TopologyJobManager()
+        self.mesh_repair_jobs = mesh_repair.MeshRepairJobManager()
         data = {
             "protocol_version": BRIDGE_PROTOCOL_VERSION,
             "session_id": self.session_id,
             "kind": "blender",
-            "host": "127.0.0.1",
-            "port": self.listener.getsockname()[1],
+            "host": self.host,
+            "port": self.port,
             "pid": os.getpid(),
             "token": self.token,
         }
@@ -217,6 +250,8 @@ class Bridge:
                     "mesh_topology_info", "mesh_face_vertices_info",
                     "mesh_topology_job_start", "mesh_topology_job_status",
                     "mesh_topology_job_cancel",
+                    "mesh_auto_repair_start", "mesh_auto_repair_status",
+                    "mesh_auto_repair_cancel",
                     "autorigpro_preview", "autorigpro_apply",
                 ])
             elif command == "viewport_capture":
@@ -236,6 +271,9 @@ class Bridge:
                     if (set(args) - {"name", "include_evaluated", "include_duplicate_detection"}
                             or "name" not in args):
                         raise RecipeError("invalid_arguments", "Expected a mesh name and optional topology diagnostic flags.")
+                    active_repair = self.mesh_repair_jobs.active_job_id
+                    if active_repair and self.mesh_repair_jobs.jobs.get(active_repair, {}).get("status") in {"queued", "running", "cancelling"}:
+                        raise RecipeError("diagnostic_busy", "Wait for the active mesh repair before starting topology diagnostics.")
                     preferences = _preferences(bpy.context)
                     limits = GeometryLimits.from_preferences(preferences)
                     data = self.topology_jobs.start(
@@ -249,6 +287,25 @@ class Bridge:
                     data = self.topology_jobs.cancel(args["job_id"], args["confirmation"])
                 else:
                     raise RecipeError("invalid_arguments", "Expected exact topology diagnostic job fields.")
+            elif command in {
+                "mesh_auto_repair_start", "mesh_auto_repair_status", "mesh_auto_repair_cancel",
+                "mesh_diagnostics_start", "mesh_diagnostics_status", "mesh_diagnostics_cancel",
+            }:
+                args = request.get("args", {})
+                if command in {"mesh_auto_repair_start", "mesh_diagnostics_start"} and set(args) == {"name"}:
+                    active_topology = self.topology_jobs.active_job_id
+                    if active_topology and self.topology_jobs.jobs.get(active_topology, {}).get("status") in {"queued", "capturing", "running", "cancelling"}:
+                        raise RecipeError("diagnostic_busy", "Wait for the active topology diagnostic before starting mesh analysis or repair.")
+                    data = self.mesh_repair_jobs.start(
+                        args["name"], GeometryLimits.from_preferences(_preferences(bpy.context)),
+                        mode="analyze" if command == "mesh_diagnostics_start" else "repair",
+                    )
+                elif command in {"mesh_auto_repair_status", "mesh_diagnostics_status"} and set(args) == {"job_id"}:
+                    data = self.mesh_repair_jobs.status(args["job_id"])
+                elif command in {"mesh_auto_repair_cancel", "mesh_diagnostics_cancel"} and set(args) == {"job_id", "confirmation"}:
+                    data = self.mesh_repair_jobs.cancel(args["job_id"], args["confirmation"])
+                else:
+                    raise RecipeError("invalid_arguments", "Expected exact mesh repair job fields.")
             elif command in {"image_chunk", "image_release", "render_image", "mesh_topology_info"}:
                 args = request.get("args", {})
                 if command == "image_chunk" and set(args) == {"capture_id", "offset", "length"}:
@@ -398,7 +455,7 @@ class Bridge:
             else:
                 return self.error(request_id, "command_not_allowed", "Command is not allowlisted.")
             return {"ok": True, "request_id": request_id, "data": data}
-        except (RecipeError, visual.ImageError) as error:
+        except (RecipeError, mesh_repair.MeshRepairError, mesh_repair.TopologyError, visual.ImageError) as error:
             return self.error(request_id, error.code, str(error))
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return self.error(
@@ -471,10 +528,12 @@ class Bridge:
                 client["socket"].close()
                 self.clients.remove(client)
         self.topology_jobs.tick()
+        self.mesh_repair_jobs.tick()
         return 0.02
 
     def close(self):
         self.topology_jobs.close()
+        self.mesh_repair_jobs.close()
         self.images.close()
         for client in self.clients:
             client["socket"].close()
@@ -618,55 +677,142 @@ class MAJESTICFORGE_OT_Stop(bpy.types.Operator):
 
 
 class MAJESTICFORGE_PT_Connection(bpy.types.Panel):
-    bl_label = "ForgeMCP Connection"
+    bl_label = "ForgeMCP"
     bl_idname = "MAJESTICFORGE_PT_connection"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "ForgeMCP"
+    bl_order = 0
 
     def draw(self, context):
         layout = self.layout
-        brand = layout.box()
-        banner = brand.column(align=True)
-        banner.alignment = "CENTER"
-        if _logo_previews is not None:
-            banner.template_icon(icon_value=_logo_previews["logo"].icon_id, scale=8.0)
-        title = banner.row(align=True)
-        title.scale_y = 1.35
-        title.label(text="ForgeMCP")
-        banner.label(text=ADDON_VERSION)
+        _draw_banner(layout)
 
         status = layout.box()
-        status.label(text="Bridge Status", icon="IPO_EASE_IN_OUT")
-        if _bridge:
-            status.label(text="Bridge running", icon="RADIOBUT_ON")
-            status.label(text=f"127.0.0.1:{_bridge.listener.getsockname()[1]}", icon="LINKED")
-            status.label(text=f"Session: {_bridge.session_id}", icon="USER")
-            status.label(
-                text=f"Protocol {BRIDGE_PROTOCOL_VERSION} / transfer {TRANSFER_CONTRACT_VERSION}",
-                icon="INFO",
-            )
-            if _bridge.last_request is None:
-                status.label(text="Waiting for an authenticated request", icon="TIME")
-            else:
-                elapsed = int(time.monotonic() - _bridge.last_request)
-                status.label(text=f"Last authenticated request: {elapsed}s ago", icon="TIME")
+        status.label(text="Connection Diagnostics", icon="IPO_EASE_IN_OUT")
+        labels = ui_diagnostics.connection_diagnostic_labels(_bridge is not None)
+        if _bridge is not None:
+            status.label(text=f"Blender bridge: {labels['bridge_state']}", icon="RADIOBUT_ON")
+        else:
+            status.label(text=f"Blender bridge: {labels['bridge_state']}", icon="RADIOBUT_OFF")
+        status.label(text="Adapter: Authenticated local TCP", icon="LINKED")
+        status.label(text=f"MCP host: {labels['host_state']}", icon="QUESTION")
+        status.label(text=f"Host transport: {labels['host_transport']}", icon="INFO")
+
+        if _bridge is not None:
             action = status.row()
-            action.scale_y = 1.25
+            action.scale_y = 1.0
             action.operator("majestic_forge.stop_bridge", text="Stop Bridge", icon="PAUSE")
         else:
-            status.label(text="Bridge stopped", icon="RADIOBUT_OFF")
             action = status.row()
-            action.scale_y = 1.25
+            action.scale_y = 1.0
             action.operator("majestic_forge.start_bridge", text="Start Bridge", icon="PLAY")
-        preferences = _preferences(context)
-        options = layout.column(align=True)
-        if preferences:
-            options.prop(preferences, "auto_start")
+
+
+class MAJESTICFORGE_PT_AdvancedDiagnostics(bpy.types.Panel):
+    bl_label = "Advanced Diagnostics"
+    bl_description = (
+        "Bridge endpoint, protocol, session and request status. MCP host and transport "
+        "remain Unknown until verified host telemetry is available."
+    )
+    bl_idname = "MAJESTICFORGE_PT_advanced_diagnostics"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "ForgeMCP"
+    bl_parent_id = "MAJESTICFORGE_PT_connection"
+    bl_options = {"DEFAULT_CLOSED"}
+    bl_order = 1
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text=f"Add-on {ADDON_VERSION}", icon="PLUGIN")
+        if _bridge is None:
+            layout.label(text="Listener: Unavailable (bridge stopped)", icon="RADIOBUT_OFF")
+            layout.label(text="Session: Unavailable", icon="USER")
         else:
-            options.label(text="Enabled for this session only", icon="INFO")
-        note = options.box()
-        note.label(text="Native recipes require a reviewed preview.", icon="INFO")
+            endpoint = f"{_bridge.host}:{_bridge.port}"
+            layout.label(text=f"Endpoint: {endpoint}", icon="LINKED")
+            layout.label(
+                text=f"Protocol: {BRIDGE_PROTOCOL_VERSION} | Transfer: {TRANSFER_CONTRACT_VERSION}",
+                icon="INFO",
+            )
+            layout.label(text=f"Session: {_bridge.session_id}", icon="USER")
+            if _bridge.last_request is None:
+                layout.label(text="No auth request yet", icon="TIME")
+            else:
+                elapsed = int(time.monotonic() - _bridge.last_request)
+                layout.label(text=f"Last auth request: {elapsed}s ago", icon="TIME")
+
+        host_labels = ui_diagnostics.connection_diagnostic_labels(
+            _bridge is not None, host_connected=None, host_transport=None
+        )
+        layout.separator(factor=0.5)
+        layout.label(text=f"MCP host: {host_labels['host_state']}", icon="QUESTION")
+        layout.label(text=f"Host transport: {host_labels['host_transport']}", icon="INFO")
+        layout.label(text="Host telemetry: Unknown", icon="INFO")
+
+
+def _draw_coming_soon(layout, text, icon):
+    row = layout.row(align=True)
+    row.enabled = False
+    row.label(text=text, icon=icon)
+
+
+class MAJESTICFORGE_PT_LiveMotion(bpy.types.Panel):
+    bl_label = "LiveMotion"
+    bl_description = (
+        "UI placeholders only; no tracking backend is connected. Camera selection/status; "
+        "Left/Right/Both hand mode; armature, bone mapping and calibration; smoothing, "
+        "sensitivity, recording, keyframes and tracking controls are not implemented."
+    )
+    bl_idname = "MAJESTICFORGE_PT_livemotion"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "ForgeMCP"
+    bl_options = {"DEFAULT_CLOSED"}
+    bl_order = 2
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text="Backend: Unavailable", icon="INFO")
+
+        camera = layout.box()
+        camera.label(text="Camera", icon="CAMERA_DATA")
+        _draw_coming_soon(camera, "Camera: Coming Soon", "CAMERA_DATA")
+        _draw_coming_soon(camera, "Status: Unavailable", "INFO")
+
+        hands = layout.box()
+        hands.label(text="Hand Tracking", icon="HAND")
+        _draw_coming_soon(hands, "Mode: Coming Soon", "EVENT_T")
+        _draw_coming_soon(hands, "Armature: Soon", "ARMATURE_DATA")
+        _draw_coming_soon(hands, "Mapping: Soon", "CONSTRAINT_BONE")
+
+        motion = layout.box()
+        motion.label(text="Motion", icon="IPO_EASE_IN_OUT")
+        _draw_coming_soon(motion, "Smoothing: Soon", "MOD_SMOOTH")
+        _draw_coming_soon(motion, "Recording / keys: Soon", "KEYFRAME")
+        _draw_coming_soon(motion, "Start / Stop: Soon", "PLAY")
+        _draw_coming_soon(motion, "Face / body: Future", "INFO")
+
+
+class MAJESTICFORGE_PT_Settings(bpy.types.Panel):
+    bl_label = "Settings"
+    bl_description = "ForgeMCP add-on startup and reviewed-recipe settings."
+    bl_idname = "MAJESTICFORGE_PT_settings"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "ForgeMCP"
+    bl_options = {"DEFAULT_CLOSED"}
+    bl_order = 3
+
+    def draw(self, context):
+        layout = self.layout
+        preferences = _preferences(context)
+        if preferences:
+            layout.prop(preferences, "auto_start")
+        else:
+            layout.label(text="Enabled for this session only", icon="INFO")
+        layout.label(text="Native recipes require a reviewed preview.", icon="INFO")
 
 
 _CLASSES = (
@@ -674,7 +820,10 @@ _CLASSES = (
     MAJESTICFORGE_OT_Start,
     MAJESTICFORGE_OT_Stop,
     MAJESTICFORGE_PT_Connection,
-) + transfer_ui.CLASSES
+    MAJESTICFORGE_PT_AdvancedDiagnostics,
+    MAJESTICFORGE_PT_LiveMotion,
+    MAJESTICFORGE_PT_Settings,
+) + transfer_ui.CLASSES + ui_mesh_repair.CLASSES
 
 
 def _exit_cleanup():
@@ -688,6 +837,7 @@ def _exit_cleanup():
 def register():
     global _ui_registered, _exit_registered
     _load_logo()
+    _load_banner()
     if not _ui_registered:
         for cls in _CLASSES:
             bpy.utils.register_class(cls)
@@ -704,7 +854,7 @@ def register():
 
 
 def unregister():
-    global _ui_registered, _logo_previews
+    global _ui_registered, _logo_previews, _banner_previews
     transfer_ui.shutdown()
     stop_bridge()
     if _ui_registered:
@@ -716,3 +866,6 @@ def unregister():
     if _logo_previews is not None:
         bpy.utils.previews.remove(_logo_previews)
         _logo_previews = None
+    if _banner_previews is not None:
+        bpy.utils.previews.remove(_banner_previews)
+        _banner_previews = None

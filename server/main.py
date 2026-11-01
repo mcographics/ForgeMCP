@@ -17,8 +17,8 @@ from pydantic import Field
 
 from server.core.actors import ActorDeletePreview, ActorPropertyEdit
 from server.core.assets import AssetPropertyEdit
-from server.core.blender_creative import BlenderCreativeRequest, BlenderTarget
 from server.core.blender_autorigpro import AutoRigProRequest
+from server.core.blender_creative import BlenderCreativeRequest, BlenderTarget
 from server.core.blender_images import (
     ImageFormat,
     View,
@@ -1708,6 +1708,77 @@ async def blender_cancel_mesh_topology_diagnostic(
 ) -> dict[str, Any]:
     """Request cooperative cancellation; confirmation must equal the inspected job ID."""
     return await connections.dispatch("blender", "mesh_topology_job_cancel", session_id,
+                                      {"job_id": job_id, "confirmation": confirmation})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_mesh_auto_repair(
+    name: Annotated[str, Field(min_length=1, max_length=256)], session_id: str
+) -> dict[str, Any]:
+    """Start conservative auto-repair on an independent `<name>_REPAIRED` candidate.
+
+    Poll the returned job ID with `blender_mesh_auto_repair_status`. The source object
+    is preserved. Automatic topology edits are currently limited to degenerate-face
+    and isolated-vertex removal on static meshes without modifiers, groups, shape keys,
+    or animation data. Ambiguous openings and unsupported validation are reported for
+    manual review; this tool does not certify visual quality or deformation.
+    """
+    return await connections.dispatch("blender", "mesh_auto_repair_start", session_id,
+                                      {"name": name})
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_mesh_auto_repair_status(
+    job_id: Annotated[str, Field(min_length=32, max_length=32)], session_id: str
+) -> dict[str, Any]:
+    """Read progress or the structured report from an auto-repair job."""
+    return await connections.dispatch("blender", "mesh_auto_repair_status", session_id,
+                                      {"job_id": job_id})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_cancel_mesh_auto_repair(
+    job_id: Annotated[str, Field(min_length=32, max_length=32)],
+    confirmation: Annotated[str, Field(min_length=32, max_length=32)],
+    session_id: str,
+) -> dict[str, Any]:
+    """Request cancellation; confirmation must match the inspected repair job ID."""
+    return await connections.dispatch("blender", "mesh_auto_repair_cancel", session_id,
+                                      {"job_id": job_id, "confirmation": confirmation})
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_analyze_mesh(
+    name: Annotated[str, Field(min_length=1, max_length=256)], session_id: str
+) -> dict[str, Any]:
+    """Run bounded diagnostics without creating or changing any Blender geometry.
+
+    Poll the returned job ID with `blender_mesh_analysis_status`. The report includes
+    orientation, topology, duplicate-face and triangle-quality findings plus dependency
+    metadata. Surface intersections and animation deformation remain explicit NOT_RUN
+    items until a bounded validated implementation is available.
+    """
+    return await connections.dispatch("blender", "mesh_diagnostics_start", session_id,
+                                      {"name": name})
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_mesh_analysis_status(
+    job_id: Annotated[str, Field(min_length=32, max_length=32)], session_id: str
+) -> dict[str, Any]:
+    """Read progress or the JSON report from an analyze-only job."""
+    return await connections.dispatch("blender", "mesh_diagnostics_status", session_id,
+                                      {"job_id": job_id})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_cancel_mesh_analysis(
+    job_id: Annotated[str, Field(min_length=32, max_length=32)],
+    confirmation: Annotated[str, Field(min_length=32, max_length=32)],
+    session_id: str,
+) -> dict[str, Any]:
+    """Request cooperative cancellation; confirmation must equal the analysis job ID."""
+    return await connections.dispatch("blender", "mesh_diagnostics_cancel", session_id,
                                       {"job_id": job_id, "confirmation": confirmation})
 
 

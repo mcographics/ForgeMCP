@@ -215,6 +215,7 @@ class MAJESTICFORGE_PT_Transfer(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "ForgeMCP"
+    bl_order = 4
 
     def draw(self, context):
         layout = self.layout

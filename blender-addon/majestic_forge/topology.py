@@ -32,6 +32,10 @@ PROGRESS_INTERVAL = 16_384
 SAMPLE_LIMIT = 32
 MAX_MATERIAL_HISTOGRAM_SLOTS = 256
 MAX_FACE_SIZE_HISTOGRAM_BINS = 64
+MAX_DUPLICATE_FACE_SCAN = 250_000
+MAX_DUPLICATE_FACE_CORNERS = 1_024
+MAX_DUPLICATE_FACE_SCAN_CORNERS = 1_000_000
+SLIVER_TRIANGLE_QUALITY = 0.02
 
 
 class TopologyError(RecipeError):
@@ -90,6 +94,7 @@ def _check_geometry_limits(vertices: int, edges: int, faces: int, corners: int,
         edges=edges,
         faces=faces,
         corners=corners,
+        triangles=triangles,
         duplicate_detection=duplicate_detection,
     )
     if required > limits.memory_mib:
@@ -161,6 +166,7 @@ def capture_mesh_snapshot(mesh, obj, limits: GeometryLimits, *, include_evaluate
         evaluated_memory_mib = estimate_diagnostic_memory_mib(
             vertices=evaluated["vertices"], edges=evaluated["edges"],
             faces=evaluated["faces"], corners=evaluated["face_corners"],
+            triangles=evaluated["triangles"],
         )
         combined_memory_mib = memory_mib + max(0, evaluated_memory_mib - 128)
         if combined_memory_mib > limits.memory_mib:
@@ -188,8 +194,13 @@ def capture_mesh_snapshot(mesh, obj, limits: GeometryLimits, *, include_evaluate
         "polygon_starts": _foreach_get(mesh.polygons, "loop_start", "i", faces),
         "polygon_totals": _foreach_get(mesh.polygons, "loop_total", "i", faces),
         "polygon_areas": _foreach_get(mesh.polygons, "area", "f", faces),
+        "polygon_normals": _foreach_get(mesh.polygons, "normal", "f", faces * 3),
         "polygon_materials": _foreach_get(mesh.polygons, "material_index", "i", faces),
         "polygon_smooth": _foreach_get(mesh.polygons, "use_smooth", "b", faces),
+        "triangle_vertices": _foreach_get(mesh.loop_triangles, "vertices", "i", triangles * 3),
+        "triangle_polygons": _foreach_get(mesh.loop_triangles, "polygon_index", "i", triangles),
+        "object_matrix_determinant": float(obj.matrix_world.to_3x3().determinant()),
+        "object_matrix_world": tuple(float(value) for row in obj.matrix_world for value in row),
         "material_slots": len(mesh.materials),
     }
 
@@ -241,6 +252,48 @@ def _optional_duplicate_counts(snapshot: dict, cancel_event, deadline, progress_
     return duplicate_candidates, unmatched, "completed_candidate_scan"
 
 
+def _scale_aware_near_duplicate_counts(snapshot: dict, tolerance: float, cancel_event,
+                                       deadline, progress_callback):
+    """Bounded spatial-hash candidate scan; pairs are reported, never welded."""
+    vertex_count = snapshot["vertices"]
+    if vertex_count > MAX_DUPLICATE_DETECTION_VERTICES:
+        return None, [], "skipped_vertex_safety_limit"
+    if any(not math.isfinite(value) for value in snapshot["vertex_coordinates"]):
+        return None, [], "skipped_non_finite_coordinates"
+    coords = snapshot["vertex_coordinates"]
+    tolerance_squared = tolerance * tolerance
+    cells: dict[tuple[int, int, int], list[int]] = {}
+    pair_count = 0
+    pair_checks = 0
+    samples = []
+    max_pair_checks = 2_000_000
+    for vertex in range(vertex_count):
+        if vertex % PROGRESS_INTERVAL == 0:
+            _checked_cancel(cancel_event, deadline, "near_duplicate_vertices", vertex,
+                            max(1, vertex_count), progress_callback)
+        offset = vertex * 3
+        point = (coords[offset], coords[offset + 1], coords[offset + 2])
+        cell = tuple(math.floor(value / tolerance) for value in point)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for candidate in cells.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
+                        pair_checks += 1
+                        if pair_checks > max_pair_checks:
+                            return pair_count, samples, "truncated_pair_check_limit"
+                        candidate_offset = candidate * 3
+                        distance_squared = sum(
+                            (point[axis] - coords[candidate_offset + axis]) ** 2
+                            for axis in range(3)
+                        )
+                        if distance_squared <= tolerance_squared:
+                            pair_count += 1
+                            if len(samples) < SAMPLE_LIMIT:
+                                samples.append([candidate, vertex])
+        cells.setdefault(cell, []).append(vertex)
+    return pair_count, samples, "completed_scale_aware_candidate_scan"
+
+
 def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool = False,
                           cancel_event=None, deadline: float | None = None,
                           progress_callback=None) -> dict:
@@ -255,17 +308,54 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
     starts = snapshot["polygon_starts"]
     totals = snapshot["polygon_totals"]
     areas = snapshot["polygon_areas"]
+    polygon_normals = snapshot.get("polygon_normals", array("f"))
+    triangle_vertices = snapshot.get("triangle_vertices", array("i"))
+    triangle_polygons = snapshot.get("triangle_polygons", array("i"))
+    transform_determinant = snapshot.get("object_matrix_determinant", 1.0)
 
     coords = snapshot["vertex_coordinates"]
+    non_finite_coordinates = 0
+    non_finite_coordinate_samples = []
+    coordinate_minimum = [math.inf, math.inf, math.inf]
+    coordinate_maximum = [-math.inf, -math.inf, -math.inf]
     for index in range(0, len(coords), PROGRESS_INTERVAL):
         _checked_cancel(cancel_event, deadline, "validate_coordinates", index // 3,
                         max(1, vertex_count), progress_callback)
-        for component in range(index, min(index + PROGRESS_INTERVAL, len(coords))):
-            if not math.isfinite(coords[component]):
-                raise TopologyError("invalid_scene_data", "Mesh contains non-finite vertex coordinates.")
+        for vertex in range(index // 3, min((index + PROGRESS_INTERVAL) // 3, vertex_count)):
+            offset = vertex * 3
+            if not all(math.isfinite(coords[offset + axis]) for axis in range(3)):
+                non_finite_coordinates += 1
+                if len(non_finite_coordinate_samples) < SAMPLE_LIMIT:
+                    non_finite_coordinate_samples.append(vertex)
+                continue
+            for axis in range(3):
+                coordinate_minimum[axis] = min(coordinate_minimum[axis], coords[offset + axis])
+                coordinate_maximum[axis] = max(coordinate_maximum[axis], coords[offset + axis])
+    coordinate_diagonal_squared = sum(
+        (coordinate_maximum[axis] - coordinate_minimum[axis]) ** 2
+        for axis in range(3)
+        if math.isfinite(coordinate_minimum[axis])
+    )
+    zero_edge_length_squared = max(coordinate_diagonal_squared * 1e-24, 1e-30)
+    face_area_tolerance = max(coordinate_diagonal_squared * 1e-12, 1e-30)
+    non_planar_tolerance = max(math.sqrt(coordinate_diagonal_squared) * 1e-5, 1e-9)
+    coordinate_origin = [
+        (coordinate_minimum[axis] + coordinate_maximum[axis]) * 0.5
+        if math.isfinite(coordinate_minimum[axis]) else 0.0
+        for axis in range(3)
+    ]
+    volume_tolerance = max(coordinate_diagonal_squared ** 1.5 * 1e-12, 1e-30)
 
     parent = array("i", [-1]) * vertex_count
     degree = _buffer("B", vertex_count)
+    boundary_parent = array("i", [-1]) * vertex_count
+    boundary_degree = _buffer("B", vertex_count)
+    boundary_closed = array("b", [1]) * vertex_count
+    component_signed_volume = array("d", [0.0]) * vertex_count
+    component_abs_volume = array("d", [0.0]) * vertex_count
+    component_boundary_edges = array("I", [0]) * vertex_count
+    component_non_manifold_edges = array("I", [0]) * vertex_count
+    component_winding_conflicts = array("I", [0]) * vertex_count
     for edge_index in range(edge_count):
         if edge_index % PROGRESS_INTERVAL == 0:
             _checked_cancel(cancel_event, deadline, "components", edge_index,
@@ -287,10 +377,36 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
     material_counts = Counter() if snapshot["material_slots"] <= MAX_MATERIAL_HISTOGRAM_SLOTS else None
     degenerate_samples = []
     non_manifold_samples = []
+    boundary_samples = []
+    wire_samples = []
+    overconnected_samples = []
+    winding_samples = []
+    loose_vertex_samples = []
+    zero_length_edge_samples = []
+    invalid_normal_samples = []
+    duplicate_face_samples = []
+    sliver_triangle_samples = []
+    sliver_face_candidates = set()
+    degenerate_triangle_faces = set()
+    non_planar_face_samples = []
+    degenerate_triangle_samples = []
+    duplicate_edge_samples = []
     boundary_edges = loose_edges = non_manifold_edges = 0
-    overconnected_edges = inconsistent_winding = 0
+    overconnected_edges = inconsistent_winding = zero_length_edges = 0
+    invalid_normal_faces = duplicate_faces = sliver_triangles = degenerate_triangles = 0
+    non_planar_faces = 0
+    duplicate_edges = 0
+    duplicate_face_keys = {}
+    duplicate_face_scan_complete = face_count <= MAX_DUPLICATE_FACE_SCAN
+    duplicate_face_scan_count = min(face_count, MAX_DUPLICATE_FACE_SCAN)
+    duplicate_face_scan_corners = 0
+    duplicate_face_scanned_faces = 0
+    duplicate_edge_keys = set()
+    duplicate_edge_scan_complete = edge_count <= 100_000
+    duplicate_edge_scan_count = min(edge_count, 100_000)
     loose_vertices = 0
     smooth_faces = 0
+    surface_area_local = 0.0
     degenerate_faces = 0
     source_triangles = 0
     processed_corners = 0
@@ -312,8 +428,29 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
             raise TopologyError("geometry_capacity_exceeded", "Source triangles exceed 5,000,000.")
         if snapshot["polygon_smooth"][face_index]:
             smooth_faces += 1
+        if math.isfinite(areas[face_index]) and areas[face_index] > 0.0:
+            surface_area_local += float(areas[face_index])
         if material_counts is not None:
             material_counts[snapshot["polygon_materials"][face_index]] += 1
+        normal_offset = face_index * 3
+        if len(polygon_normals) >= normal_offset + 3:
+            normal = polygon_normals[normal_offset:normal_offset + 3]
+            normal_length_squared = sum(float(value) * float(value) for value in normal)
+            if (not all(math.isfinite(value) for value in normal)
+                    or not math.isfinite(normal_length_squared)
+                    or normal_length_squared <= 1e-20):
+                invalid_normal_faces += 1
+                if len(invalid_normal_samples) < SAMPLE_LIMIT:
+                    invalid_normal_samples.append(face_index)
+        else:
+            normal = ()
+            normal_length_squared = 0.0
+        normal_valid = (
+            len(normal) == 3
+            and all(math.isfinite(value) for value in normal)
+            and math.isfinite(normal_length_squared)
+            and normal_length_squared > 1e-20
+        )
         repeated_vertex = False
         stamp = face_index + 1
         if count:
@@ -345,28 +482,197 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
                 directions[edge] = min(3, directions[edge] + 1)
             elif vertex == edge_second and next_vertex == edge_first:
                 directions[edge] = max(-3, directions[edge] - 1)
-        if count < 3 or repeated_vertex or not math.isfinite(areas[face_index]) or areas[face_index] <= 1e-12:
+        if count > 3 and normal_valid and count:
+            normal_length = math.sqrt(normal_length_squared)
+            anchor_offset = loop_vertices[start] * 3
+            if all(math.isfinite(coords[anchor_offset + axis]) for axis in range(3)):
+                max_plane_deviation = 0.0
+                for corner in range(count):
+                    vertex_offset = loop_vertices[start + corner] * 3
+                    if not all(math.isfinite(coords[vertex_offset + axis]) for axis in range(3)):
+                        continue
+                    distance = abs(sum(
+                        (coords[vertex_offset + axis] - coords[anchor_offset + axis])
+                        * float(normal[axis]) / normal_length
+                        for axis in range(3)
+                    ))
+                    max_plane_deviation = max(max_plane_deviation, distance)
+                if max_plane_deviation > non_planar_tolerance:
+                    non_planar_faces += 1
+                    if len(non_planar_face_samples) < SAMPLE_LIMIT:
+                        non_planar_face_samples.append(face_index)
+        if (count < 3 or repeated_vertex or not math.isfinite(areas[face_index])
+                or areas[face_index] <= face_area_tolerance):
             degenerate_faces += 1
             if len(degenerate_samples) < SAMPLE_LIMIT:
                 degenerate_samples.append(face_index)
+        if (face_index < duplicate_face_scan_count
+                and count <= MAX_DUPLICATE_FACE_CORNERS
+                and duplicate_face_scan_corners + count <= MAX_DUPLICATE_FACE_SCAN_CORNERS):
+            duplicate_face_scan_corners += count
+            duplicate_face_scanned_faces += 1
+            key = tuple(sorted(loop_vertices[start:start + count]))
+            if key in duplicate_face_keys:
+                duplicate_faces += 1
+                if len(duplicate_face_samples) < SAMPLE_LIMIT:
+                    duplicate_face_samples.append(face_index)
+            else:
+                duplicate_face_keys[key] = face_index
+        elif face_index < duplicate_face_scan_count:
+            duplicate_face_scan_complete = False
+
+    triangle_count = len(triangle_polygons)
+    triangle_area_tolerance = max(coordinate_diagonal_squared * 1e-12, 1e-30)
+    for triangle_index in range(triangle_count):
+        if triangle_index % PROGRESS_INTERVAL == 0:
+            _checked_cancel(cancel_event, deadline, "triangle_quality_and_orientation",
+                            triangle_index, max(1, triangle_count), progress_callback)
+        polygon_index = triangle_polygons[triangle_index]
+        if not 0 <= polygon_index < face_count:
+            raise TopologyError("invalid_scene_data", "Loop triangle references an invalid polygon.")
+        vertex_ids = triangle_vertices[triangle_index * 3:triangle_index * 3 + 3]
+        if len(vertex_ids) != 3 or any(not 0 <= vertex < vertex_count for vertex in vertex_ids):
+            raise TopologyError("invalid_scene_data", "Loop triangle contains an invalid vertex index.")
+        offsets = [vertex * 3 for vertex in vertex_ids]
+        points = [
+            tuple(float(coords[offset + axis]) for axis in range(3))
+            for offset in offsets
+        ]
+        if not all(math.isfinite(value) for point in points for value in point):
+            continue
+        first, second, third = points
+        ab = tuple(second[axis] - first[axis] for axis in range(3))
+        ac = tuple(third[axis] - first[axis] for axis in range(3))
+        bc = tuple(third[axis] - second[axis] for axis in range(3))
+        cross = (
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        )
+        twice_area = math.sqrt(sum(value * value for value in cross))
+        area = twice_area * 0.5
+        edge_square_sum = sum(value * value for value in ab + ac + bc)
+        quality = (2.0 * math.sqrt(3.0) * twice_area / edge_square_sum
+                   if edge_square_sum > 0.0 else 0.0)
+        if area <= triangle_area_tolerance:
+            degenerate_triangles += 1
+            degenerate_triangle_faces.add(polygon_index)
+            if len(degenerate_triangle_samples) < SAMPLE_LIMIT:
+                degenerate_triangle_samples.append(triangle_index)
+        elif quality < SLIVER_TRIANGLE_QUALITY:
+            sliver_triangles += 1
+            sliver_face_candidates.add(polygon_index)
+            if len(sliver_triangle_samples) < SAMPLE_LIMIT:
+                sliver_triangle_samples.append(triangle_index)
+
+        face_start = starts[polygon_index]
+        if totals[polygon_index] > 0:
+            root_vertex = loop_vertices[face_start]
+            root = _find_root(parent, root_vertex)
+            relative = [
+                tuple(point[axis] - coordinate_origin[axis] for axis in range(3))
+                for point in points
+            ]
+            a, b, c = relative
+            cross_bc = (
+                b[1] * c[2] - b[2] * c[1],
+                b[2] * c[0] - b[0] * c[2],
+                b[0] * c[1] - b[1] * c[0],
+            )
+            volume_term = sum(a[axis] * cross_bc[axis] for axis in range(3)) / 6.0
+            component_signed_volume[root] += volume_term
+            component_abs_volume[root] += abs(volume_term)
 
     for edge_index in range(edge_count):
         if edge_index % PROGRESS_INTERVAL == 0:
             _checked_cancel(cancel_event, deadline, "edge_integrity", edge_index,
                             max(1, edge_count), progress_callback)
         uses = incidence[edge_index]
+        first = edge_vertices[edge_index * 2]
+        second = edge_vertices[edge_index * 2 + 1]
+        first_offset = first * 3
+        second_offset = second * 3
+        if all(math.isfinite(coords[first_offset + axis]) and math.isfinite(coords[second_offset + axis])
+               for axis in range(3)):
+            edge_length_squared = sum(
+                (coords[first_offset + axis] - coords[second_offset + axis]) ** 2
+                for axis in range(3)
+            )
+            if edge_length_squared <= zero_edge_length_squared:
+                zero_length_edges += 1
+                if len(zero_length_edge_samples) < SAMPLE_LIMIT:
+                    zero_length_edge_samples.append(edge_index)
         if uses == 0:
             loose_edges += 1
+            if len(wire_samples) < SAMPLE_LIMIT:
+                wire_samples.append(edge_index)
         elif uses == 1:
             boundary_edges += 1
+            boundary_degree[first] = min(3, boundary_degree[first] + 1)
+            boundary_degree[second] = min(3, boundary_degree[second] + 1)
+            _union(boundary_parent, first, second)
+            if len(boundary_samples) < SAMPLE_LIMIT:
+                boundary_samples.append(edge_index)
         if uses != 2:
             non_manifold_edges += 1
             if len(non_manifold_samples) < SAMPLE_LIMIT:
                 non_manifold_samples.append(edge_index)
         if uses > 2:
             overconnected_edges += 1
+            if len(overconnected_samples) < SAMPLE_LIMIT:
+                overconnected_samples.append(edge_index)
         if uses == 2 and abs(directions[edge_index]) == 2:
             inconsistent_winding += 1
+            if len(winding_samples) < SAMPLE_LIMIT:
+                winding_samples.append(edge_index)
+        root = _find_root(parent, first)
+        if uses == 1:
+            component_boundary_edges[root] += 1
+        if uses != 2:
+            component_non_manifold_edges[root] += 1
+        if uses == 2 and abs(directions[edge_index]) == 2:
+            component_winding_conflicts[root] += 1
+        if edge_index < duplicate_edge_scan_count:
+            key = (min(first, second), max(first, second))
+            if key in duplicate_edge_keys:
+                duplicate_edges += 1
+                if len(duplicate_edge_samples) < SAMPLE_LIMIT:
+                    duplicate_edge_samples.append(edge_index)
+            else:
+                duplicate_edge_keys.add(key)
+
+    boundary_branch_vertices = 0
+    for vertex in range(vertex_count):
+        if boundary_degree[vertex] == 0:
+            continue
+        root = _find_root(boundary_parent, vertex)
+        if boundary_degree[vertex] != 2:
+            boundary_closed[root] = 0
+        if boundary_degree[vertex] > 2:
+            boundary_branch_vertices += 1
+    boundary_loop_count = boundary_chain_component_count = 0
+    boundary_loop_roots = []
+    boundary_chain_roots = []
+    boundary_branch_vertex_samples = []
+    for vertex in range(vertex_count):
+        if vertex % PROGRESS_INTERVAL == 0:
+            _checked_cancel(cancel_event, deadline, "boundary_components", vertex,
+                            max(1, vertex_count), progress_callback)
+        if boundary_degree[vertex] > 0 and boundary_parent[vertex] < 0:
+            if boundary_closed[vertex]:
+                boundary_loop_count += 1
+                if len(boundary_loop_roots) < SAMPLE_LIMIT:
+                    boundary_loop_roots.append(vertex)
+            else:
+                boundary_chain_component_count += 1
+                if len(boundary_chain_roots) < SAMPLE_LIMIT:
+                    boundary_chain_roots.append(vertex)
+    for vertex in range(vertex_count):
+        if vertex % PROGRESS_INTERVAL == 0:
+            _checked_cancel(cancel_event, deadline, "boundary_branches", vertex,
+                            max(1, vertex_count), progress_callback)
+        if boundary_degree[vertex] > 2 and len(boundary_branch_vertex_samples) < SAMPLE_LIMIT:
+            boundary_branch_vertex_samples.append(vertex)
 
     roots = []
     component_count = 0
@@ -376,6 +682,8 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
                             max(1, vertex_count), progress_callback)
         if degree[vertex] == 0:
             loose_vertices += 1
+            if len(loose_vertex_samples) < SAMPLE_LIMIT:
+                loose_vertex_samples.append(vertex)
         if parent[vertex] < 0:
             component_count += 1
             item = (-parent[vertex], face_counts[vertex], vertex)
@@ -388,12 +696,83 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
         for size, faces, root in sorted(roots, reverse=True)
     ]
 
-    if include_duplicate_detection:
+    closed_manifold_components = 0
+    closed_winding_conflict_components = 0
+    closed_orientable_components = 0
+    inward_orientation_components = 0
+    outward_orientation_components = 0
+    orientation_ambiguous_components = 0
+    inward_component_samples = []
+    ambiguous_component_samples = []
+    closed_shell_volume = 0.0
+    closed_shell_absolute_volume = 0.0
+    determinant_valid = math.isfinite(transform_determinant) and abs(transform_determinant) > 1e-12
+    for root in range(vertex_count):
+        if parent[root] >= 0 or face_counts[root] == 0:
+            continue
+        if component_boundary_edges[root] == 0 and component_non_manifold_edges[root] == 0:
+            closed_manifold_components += 1
+            if component_winding_conflicts[root] != 0:
+                closed_winding_conflict_components += 1
+        if (component_boundary_edges[root] != 0 or component_non_manifold_edges[root] != 0
+                or component_winding_conflicts[root] != 0):
+            orientation_ambiguous_components += 1
+            if len(ambiguous_component_samples) < SAMPLE_LIMIT:
+                ambiguous_component_samples.append(root)
+            continue
+        closed_orientable_components += 1
+        signed_volume = component_signed_volume[root]
+        absolute_volume = component_abs_volume[root]
+        world_volume = signed_volume * transform_determinant if determinant_valid else 0.0
+        if (non_finite_coordinates or not determinant_valid
+                or abs(signed_volume) <= volume_tolerance
+                or absolute_volume <= volume_tolerance
+                or abs(signed_volume) / max(absolute_volume, 1e-30) < 1e-8):
+            orientation_ambiguous_components += 1
+            if len(ambiguous_component_samples) < SAMPLE_LIMIT:
+                ambiguous_component_samples.append(root)
+        elif world_volume < 0.0:
+            inward_orientation_components += 1
+            closed_shell_volume += world_volume
+            closed_shell_absolute_volume += abs(world_volume)
+            if len(inward_component_samples) < SAMPLE_LIMIT:
+                inward_component_samples.append(root)
+        else:
+            outward_orientation_components += 1
+            closed_shell_volume += world_volume
+            closed_shell_absolute_volume += abs(world_volume)
+
+    if not determinant_valid:
+        transform_orientation = "singular_or_invalid"
+    elif transform_determinant < 0.0:
+        transform_orientation = "negative_determinant_reverses_world_orientation"
+    else:
+        transform_orientation = "positive_determinant"
+
+    if include_duplicate_detection and non_finite_coordinates == 0:
         duplicate_candidates, symmetry_unmatched, duplicate_status = _optional_duplicate_counts(
             snapshot, cancel_event, deadline, progress_callback
         )
+        near_duplicate_tolerance = max(math.sqrt(coordinate_diagonal_squared) * 1e-6, 1e-9)
+        near_duplicate_count, near_duplicate_samples, near_duplicate_status = (
+            _scale_aware_near_duplicate_counts(
+                snapshot, near_duplicate_tolerance, cancel_event, deadline, progress_callback
+            )
+        )
+    elif include_duplicate_detection:
+        duplicate_candidates, symmetry_unmatched, duplicate_status = (
+            None, None, "skipped_non_finite_coordinates"
+        )
+        near_duplicate_tolerance = max(math.sqrt(coordinate_diagonal_squared) * 1e-6, 1e-9)
+        near_duplicate_count, near_duplicate_samples, near_duplicate_status = (
+            None, [], "skipped_non_finite_coordinates"
+        )
     else:
         duplicate_candidates, symmetry_unmatched, duplicate_status = None, None, "not_requested"
+        near_duplicate_tolerance = max(math.sqrt(coordinate_diagonal_squared) * 1e-6, 1e-9)
+        near_duplicate_count, near_duplicate_samples, near_duplicate_status = (
+            None, [], "not_requested"
+        )
 
     _checked_cancel(cancel_event, deadline, "complete", 1, 1, progress_callback)
     return {
@@ -412,21 +791,82 @@ def analyze_mesh_snapshot(snapshot: dict, *, include_duplicate_detection: bool =
         "face_size_overflow_faces": face_size_overflow_faces,
         "quad_faces": face_sizes[4],
         "boundary_edges": boundary_edges,
+        "boundary_edge_sample": boundary_samples,
+        "boundary_loop_count": boundary_loop_count,
+        "boundary_loop_root_sample": boundary_loop_roots,
+        "boundary_chain_component_count": boundary_chain_component_count,
+        "boundary_chain_root_sample": boundary_chain_roots,
+        "boundary_branch_vertices": boundary_branch_vertices,
+        "boundary_branch_vertex_sample": boundary_branch_vertex_samples,
         "wire_edges": loose_edges,
         "loose_edges": loose_edges,
+        "wire_edge_sample": wire_samples,
         "loose_vertices": loose_vertices,
+        "loose_vertex_sample": loose_vertex_samples,
+        "non_finite_coordinates": non_finite_coordinates,
+        "non_finite_coordinate_sample": non_finite_coordinate_samples,
+        "zero_length_edges": zero_length_edges,
+        "zero_length_edge_sample": zero_length_edge_samples,
         "non_manifold_edges": non_manifold_edges,
         "non_manifold_edge_sample": non_manifold_samples,
         "overconnected_edges": overconnected_edges,
+        "overconnected_edge_sample": overconnected_samples,
         "inconsistent_winding_edges": inconsistent_winding,
+        "inconsistent_winding_edge_sample": winding_samples,
         "components": component_count,
         "disconnected_components": component_count,
         "largest_components": largest_components,
         "components_truncated": component_count > SAMPLE_LIMIT,
         "degenerate_faces": degenerate_faces,
         "degenerate_face_sample": degenerate_samples,
+        "non_planar_faces": non_planar_faces,
+        "non_planar_face_sample": non_planar_face_samples,
+        "invalid_normal_faces": invalid_normal_faces,
+        "invalid_normal_face_sample": invalid_normal_samples,
+        "exact_duplicate_faces": duplicate_faces,
+        "duplicate_face_sample": duplicate_face_samples,
+        "duplicate_face_scan_status": (
+            "completed" if duplicate_face_scan_complete else "partial_face_safety_limit"
+        ),
+        "duplicate_face_scan_count": duplicate_face_scan_count,
+        "duplicate_face_scanned_faces": duplicate_face_scanned_faces,
+        "duplicate_edges": duplicate_edges,
+        "duplicate_edge_sample": duplicate_edge_samples,
+        "duplicate_edge_scan_status": (
+            "completed" if duplicate_edge_scan_complete else "partial_edge_safety_limit"
+        ),
+        "sliver_triangles": sliver_triangles,
+        "sliver_triangle_sample": sliver_triangle_samples,
+        "sliver_face_candidates": sorted(sliver_face_candidates)[:SAMPLE_LIMIT],
+        "degenerate_triangles": degenerate_triangles,
+        "degenerate_triangle_sample": sorted(degenerate_triangle_faces)[:SAMPLE_LIMIT],
+        "sliver_triangle_quality_threshold": SLIVER_TRIANGLE_QUALITY,
+        "object_matrix_determinant": transform_determinant,
+        "transform_orientation": transform_orientation,
+        "closed_manifold_components": closed_manifold_components,
+        "closed_winding_conflict_components": closed_winding_conflict_components,
+        "closed_orientable_components": closed_orientable_components,
+        "outward_orientation_components": outward_orientation_components,
+        "inward_orientation_components": inward_orientation_components,
+        "orientation_ambiguous_components": orientation_ambiguous_components,
+        "inward_component_sample_roots": inward_component_samples,
+        "ambiguous_component_sample_roots": ambiguous_component_samples,
+        "closed_shell_signed_volume_world": closed_shell_volume,
+        "closed_shell_absolute_volume_world": closed_shell_absolute_volume,
+        "orientation_volume_tolerance": volume_tolerance,
+        "surface_area_local": surface_area_local,
+        "non_planar_distance_tolerance": non_planar_tolerance,
+        "euler_characteristic": vertex_count - edge_count + face_count,
+        "watertight_topology_candidate": (
+            boundary_edges == 0 and loose_edges == 0 and non_manifold_edges == 0
+            and non_finite_coordinates == 0
+        ),
         "coincident_vertex_candidates": duplicate_candidates,
         "duplicate_detection_status": duplicate_status,
+        "near_duplicate_vertex_candidates": near_duplicate_count,
+        "near_duplicate_vertex_sample_pairs": near_duplicate_samples,
+        "near_duplicate_vertex_scan_status": near_duplicate_status,
+        "near_duplicate_vertex_tolerance": near_duplicate_tolerance,
         "symmetry_x_unmatched_vertices": symmetry_unmatched,
         "coordinate_quantization": 1e-6 if include_duplicate_detection else None,
         "smooth_faces": smooth_faces,

@@ -93,16 +93,22 @@ def active_geometry_limits() -> GeometryLimits:
 
 
 def estimate_diagnostic_memory_mib(
-    *, vertices: int, edges: int, faces: int, corners: int, duplicate_detection: bool = False
+    *, vertices: int, edges: int, faces: int, corners: int, triangles: int = 0,
+    duplicate_detection: bool = False
 ) -> int:
     """Conservative transient-memory estimate for packed snapshots and analysis arrays."""
     # Snapshot buffers: float32 coordinates, edge endpoint indices, loop vertex/edge
     # indices, polygon starts/counts/areas/material/smooth flags. Analysis buffers:
     # union-find, degrees, incidence, winding, component face counts and face stamps.
-    snapshot_bytes = 12 * vertices + 8 * edges + 8 * corners + 17 * faces
-    analysis_bytes = 13 * vertices + 2 * edges + 4 * faces
+    snapshot_bytes = 12 * vertices + 8 * edges + 8 * corners + 17 * faces + 12 * triangles
+    # Union-find, face incidence, boundary components, and closed-shell orientation sums.
+    analysis_bytes = 47 * vertices + 2 * edges + 4 * faces
     # Duplicate candidates use Python tuples and a dictionary; that path is separately
     # capped at MAX_DUPLICATE_DETECTION_VERTICES and receives a large per-vertex budget.
-    duplicate_bytes = (192 * vertices + 64 * 1024 * 1024) if duplicate_detection else 0
-    safety_bytes = 128 * 1024 * 1024
-    return (safety_bytes + 2 * snapshot_bytes + 2 * analysis_bytes + duplicate_bytes + 1024 * 1024 - 1) // (1024 * 1024)
+    # The bounded exact-face/edge candidate tables reserve up to 96 MiB even when
+    # optional vertex duplicate scans are disabled.
+    duplicate_bytes = (384 * vertices + 96 * 1024 * 1024) if duplicate_detection else 0
+    safety_bytes = 224 * 1024 * 1024
+    # One packed source snapshot and one set of analysis arrays coexist in the job.
+    # Repair adds its separate mesh/BMesh estimate in estimate_repair_memory_mib.
+    return (safety_bytes + snapshot_bytes + analysis_bytes + duplicate_bytes + 1024 * 1024 - 1) // (1024 * 1024)

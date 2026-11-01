@@ -138,6 +138,8 @@ COMMANDS["blender"].update({
     "viewport_capture", "render_image", "image_chunk", "image_release", "mesh_topology_info",
     "mesh_face_vertices_info", "mesh_topology_job_start", "mesh_topology_job_status",
     "mesh_topology_job_cancel",
+    "mesh_auto_repair_start", "mesh_auto_repair_status", "mesh_auto_repair_cancel",
+    "mesh_diagnostics_start", "mesh_diagnostics_status", "mesh_diagnostics_cancel",
     "autorigpro_preview", "autorigpro_apply",
 })
 
