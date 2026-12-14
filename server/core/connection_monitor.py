@@ -15,6 +15,7 @@ HEALTH_INTERVAL_SECONDS = 2.0
 
 async def _authenticate_registered_sessions(connections: ConnectionManager) -> None:
     """Send a bounded authenticated health probe to every registered local bridge."""
+    observed: dict[str, tuple[bool, str | None]] = {}
     while True:
         if connections.isolated_config is not None:
             if connections.isolated_identity_busy:
@@ -25,20 +26,47 @@ async def _authenticate_registered_sessions(connections: ConnectionManager) -> N
             result = await connections.dispatch(
                 "unreal", "health", connections.isolated_config.allowed_session_id
             )
-            if not result.get("ok"):
-                log.debug("Isolated bridge health check failed: %s", result.get("error", {}).get("code", "bridge_error"))
+            health = result.get("data", {}) if result.get("ok") else {}
+            connected = bool(result.get("ok") and health.get("adapter") == "ForgeMCP Unreal")
+            error_code = None if connected else result.get("error", {}).get("code", "invalid_identity")
+            key = connections.isolated_config.allowed_session_id
+            state = (connected, error_code)
+            if observed.get(key) != state:
+                log.info(
+                    "Bridge state changed: kind=unreal session=%s connected=%s error=%s",
+                    key,
+                    connected,
+                    error_code or "none",
+                )
+                observed[key] = state
             await asyncio.sleep(HEALTH_INTERVAL_SECONDS)
             continue
         sessions = connections.discover()
+        active_ids = {session.session_id for session in sessions}
+        for stale_id in observed.keys() - active_ids:
+            log.info("Bridge registration disappeared: session=%s", stale_id)
+            observed.pop(stale_id, None)
 
         async def probe(session) -> None:
+            error_code = None
             try:
                 health = await connections.request(session, "health")
                 expected = "ForgeMCP Unreal" if session.kind == "unreal" else "ForgeMCP Blender"
                 if health.get("adapter") != expected:
-                    log.warning("Bridge identity check failed for %s", session.session_id)
+                    error_code = "invalid_identity"
             except BridgeError as error:
-                log.debug("Bridge health check failed for %s: %s", session.session_id, error.code)
+                error_code = error.code
+            connected = error_code is None
+            state = (connected, error_code)
+            if observed.get(session.session_id) != state:
+                log.info(
+                    "Bridge state changed: kind=%s session=%s connected=%s error=%s",
+                    session.kind,
+                    session.session_id,
+                    connected,
+                    error_code or "none",
+                )
+                observed[session.session_id] = state
 
         if sessions:
             await asyncio.gather(*(probe(session) for session in sessions))

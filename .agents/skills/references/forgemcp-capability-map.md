@@ -15,6 +15,13 @@ and target inventory before planning changes.
 
 ## Read-only inspection
 
+CAD Sketcher 0.32.1 has a typed native sketch/loft path in the development adapter:
+`blender_inspect_cad_sketch`, `blender_preview_cad_sketch`,
+`blender_preview_cad_loft`, and `blender_apply_cad_sketch`. See
+[the bounded API and regeneration contract](../../../docs/cad-sketcher.md).
+Recheck live capabilities after installing/reloading the adapter. Operator catalog
+entries remain discovery-only and do not authorize arbitrary operator execution.
+
 | Tool | Evidence |
 | --- | --- |
 | `blender_scene_info` | Active scene, file, version, mode, object inventory, units, timeline and frame rate |
@@ -28,7 +35,10 @@ and target inventory before planning changes.
 | `blender_inspect_material` | Material node and input summary |
 | `blender_inspect_properties` | Supported typed target's properties and editability |
 | `blender_inspect_animation` | Active Action curves and keyframes in bounded pages |
-| `blender_inspect_rig` | Armature hierarchy, constraints, optional weights/evaluated data |
+| `blender_inspect_rig` | Paged armature hierarchy, constraints, optional weights/evaluated data; 2,048 bones maximum |
+| `blender_inspect_character` | Paged shape keys, drivers and NLA; active Actions, visibility, optional bounded evaluated mesh counts |
+| `blender_list_geometry_node_groups` | Paged Geometry Nodes group inventory and ForgeMCP ownership |
+| `blender_inspect_geometry_node_group` | Bounded node, socket, link, and paged modifier-use inspection |
 | `blender_inspect_skin` | Bounded vertex weight pages |
 | `blender_inspect_mesh_binding` | Static-mesh transfer binding and revisions |
 | `forge_search_api_docs` | Version-specific local Blender API documentation; documentation only, never execution permission |
@@ -63,6 +73,18 @@ to 100k vertices, preserving the original datablock and existing UVs/weights. Fa
 material assignment accepts 1-512 unique face indices and a known material. Existing
 typed preview/apply, stale-state checks and rollback apply to these changes.
 
+## Bounded Geometry Nodes recipes
+
+`blender_preview_geometry_nodes` and `blender_apply_geometry_nodes` provide a separate
+typed Geometry Nodes path. It supports the schema's fixed node/socket allowlists,
+bounded node properties and socket defaults, group-interface sockets, exact node links,
+material assignment, and reviewed Geometry Nodes modifier add/input/order/enable
+operations. Preview validates against a temporary copy using the installed Blender
+RNA, then removes it. Apply is single-use, stale-state checked, rollback guarded and
+does not save the active `.blend`. Only ForgeMCP-owned node groups and modifiers can be
+removed. A group with users must have its owned modifiers removed in a prior recipe.
+See [the Geometry Nodes contract](../../../docs/blender-geometry-nodes.md).
+
 ## RNA-driven creative previews
 
 `blender_preview_creative` supports one reviewed operation per transaction. Actions
@@ -76,7 +98,8 @@ currently include:
 - `mesh_operator`: operators from ForgeMCP's audited mesh-operation allowlist on
   eligible local meshes.
 - `create_modifier` and `create_constraint`: native types subject to the adapter's
-  validation; simulation and Geometry Nodes modifier types are rejected.
+  validation; simulation and Geometry Nodes modifier types remain rejected here and
+  use the separate bounded Geometry Nodes recipe path.
 - `save_copy`: create a new `.blend` copy at an approved, protected path; overwrite is
   rejected.
 - `render`: run a bounded PNG render job from a saved snapshot in a separate process.

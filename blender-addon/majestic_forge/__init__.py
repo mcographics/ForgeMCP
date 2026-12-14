@@ -17,16 +17,44 @@ import bpy
 import bpy.utils.previews
 
 # Blender can replace an installed package while retaining its child modules.
-# Reload dependencies first so updates cannot mix old helpers with new imports.
+# Reload dependencies before dependents so cached old modules cannot break imports.
 # Blender unregisters an enabled add-on before reloading its package.
-for _module_name in ("security", "materials", "geometry_capacity", "automation", "visual", "topology", "mesh_repair", "ui_mesh_repair", "autorigpro", "arp_reference", "creative", "skinning", "rigging", "exporting", "importing", "transfer_ui", "ui_diagnostics"):
+MODULE_RELOAD_ORDER = (
+    "security",
+    "materials",
+    "geometry_capacity",
+    "automation",
+    "rigging",
+    "character_inspection",
+    "geometry_nodes",
+    "visual",
+    "topology",
+    "mesh_repair",
+    "ui_mesh_repair",
+    "autorigpro",
+    "arp_reference",
+    "cad_schema",
+    "cad_validation",
+    "cad_sketcher",
+    "cad_loft",
+    "creative",
+    "skinning",
+    "exporting",
+    "importing",
+    "transfer_ui",
+    "ui_diagnostics",
+)
+for _module_name in MODULE_RELOAD_ORDER:
     _cached_module = sys.modules.get(f"{__name__}.{_module_name}")
     if _cached_module is not None:
         importlib.reload(_cached_module)
 
 from . import (
     autorigpro,
+    cad_sketcher,
+    character_inspection,
     creative,
+    geometry_nodes,
     mesh_repair,
     topology,
     transfer_ui,
@@ -62,7 +90,7 @@ from .skinning import skin_info
 bl_info = {
     "name": "ForgeMCP",
     "author": "Majestic Creations",
-    "version": (0, 2, 49),
+    "version": (0, 2, 51),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > ForgeMCP; Preferences > Add-ons",
     "description": "Authenticated native inspection and reviewed scene recipes for ForgeMCP",
@@ -72,7 +100,7 @@ _bridge = None
 _ui_registered = False
 _exit_registered = False
 _next_redraw = 0.0
-ADDON_VERSION = "0.2.49-alpha.1"
+ADDON_VERSION = "0.2.51-alpha.2"
 BRIDGE_PROTOCOL_VERSION = 1
 TRANSFER_CONTRACT_VERSION = 1
 _logo_previews = None
@@ -193,6 +221,8 @@ class Bridge:
         self.importer = StaticMeshImporter(root / "transfers" / self.session_id)
         self.creative = creative.CreativeAutomation(root / "renders" / self.session_id)
         self.autorigpro = autorigpro.AutoRigProAutomation()
+        self.cad_sketcher = cad_sketcher.CADSketcherAutomation()
+        self.geometry_nodes = geometry_nodes.GeometryNodeAutomation()
         self.images = self.creative.images
         self.topology_jobs = topology.TopologyJobManager()
         self.mesh_repair_jobs = mesh_repair.MeshRepairJobManager()
@@ -253,6 +283,9 @@ class Bridge:
                     "mesh_auto_repair_start", "mesh_auto_repair_status",
                     "mesh_auto_repair_cancel",
                     "autorigpro_preview", "autorigpro_apply",
+                    "cad_sketch_info", "cad_sketch_preview", "cad_sketch_apply", "cad_loft_preview",
+                    "geometry_node_groups", "geometry_node_group_info", "geometry_nodes_preview",
+                    "geometry_nodes_apply", "character_info",
                 ])
             elif command == "viewport_capture":
                 data = visual.capture_viewport(request.get("args", {}), self.images)
@@ -378,9 +411,53 @@ class Bridge:
                     args.get("loop_start", 0), args.get("loop_count", 128))
             elif command == "rig_info":
                 args = request.get("args", {})
-                if set(args) - {"name", "include_weights", "include_evaluated"} or "name" not in args:
-                    raise RecipeError("invalid_arguments", "Expected an armature name and optional include_weights.")
-                data = rig_info(args["name"], args.get("include_weights", False), args.get("include_evaluated", False))
+                allowed = {"name", "include_weights", "include_evaluated", "max_bones", "bone_start", "bone_count"}
+                if set(args) - allowed or "name" not in args:
+                    raise RecipeError("invalid_arguments", "Expected an armature name and bounded bone-page options.")
+                data = rig_info(
+                    args["name"], args.get("include_weights", False), args.get("include_evaluated", False),
+                    args.get("max_bones", 2048), args.get("bone_start", 0), args.get("bone_count", 256),
+                )
+            elif command == "geometry_node_groups":
+                args = request.get("args", {})
+                if set(args) - {"group_start", "group_count"}:
+                    raise RecipeError("invalid_arguments", "Expected only a bounded Geometry Nodes group page.")
+                data = geometry_nodes.list_geometry_node_groups(
+                    args.get("group_start", 0), args.get("group_count", 64),
+                )
+            elif command == "geometry_node_group_info":
+                args = request.get("args", {})
+                if set(args) - {"name", "modifier_start", "modifier_count"} or "name" not in args:
+                    raise RecipeError("invalid_arguments", "Expected an exact Geometry Nodes group name and optional modifier page.")
+                data = geometry_nodes.inspect_geometry_node_group(
+                    args["name"], args.get("modifier_start", 0), args.get("modifier_count", 128),
+                )
+            elif command == "geometry_nodes_preview":
+                args = request.get("args", {})
+                if set(args) != {"request"}:
+                    raise RecipeError("invalid_arguments", "Expected one typed Geometry Nodes recipe.")
+                data = self.geometry_nodes.preview(args["request"])
+            elif command == "geometry_nodes_apply":
+                args = request.get("args", {})
+                if set(args) != {"preview_id", "confirmation"}:
+                    raise RecipeError("invalid_arguments", "Expected the reviewed preview ID and confirmation.")
+                data = self.geometry_nodes.apply(args["preview_id"], args["confirmation"])
+            elif command == "character_info":
+                args = request.get("args", {})
+                allowed = {
+                    "name", "shape_key_start", "shape_key_count", "driver_start", "driver_count",
+                    "nla_track_start", "nla_track_count", "action_start", "action_count",
+                    "include_visibility", "include_evaluated",
+                }
+                if set(args) - allowed or "name" not in args:
+                    raise RecipeError("invalid_arguments", "Expected a character object and bounded inspection pages.")
+                data = character_inspection.inspect_character(
+                    args["name"], args.get("shape_key_start", 0), args.get("shape_key_count", 128),
+                    args.get("driver_start", 0), args.get("driver_count", 64),
+                    args.get("nla_track_start", 0), args.get("nla_track_count", 64),
+                    args.get("action_start", 0), args.get("action_count", 128),
+                    args.get("include_visibility", True), args.get("include_evaluated", False),
+                )
             elif command == "skin_info":
                 args = request.get("args", {})
                 if "name" not in args or set(args) - {"name", "vertex_start", "vertex_count"}:
@@ -418,6 +495,17 @@ class Bridge:
                 optional = command in {"command_catalog", "rna_catalog"}
                 if set(args) - fields or (not optional and set(args) != fields):
                     raise RecipeError("invalid_arguments", "Expected exact creative command arguments.")
+                data = function(**args)
+            elif command in {"cad_sketch_info", "cad_sketch_preview", "cad_sketch_apply", "cad_loft_preview"}:
+                args = request.get("args", {})
+                function, fields = {
+                    "cad_sketch_info": (cad_sketcher.inspect, {"name"}),
+                    "cad_sketch_preview": (self.cad_sketcher.preview, {"request"}),
+                    "cad_loft_preview": (self.cad_sketcher.preview_loft, {"request"}),
+                    "cad_sketch_apply": (self.cad_sketcher.apply, {"preview_id", "confirmation"}),
+                }[command]
+                if set(args) != fields:
+                    raise RecipeError("invalid_arguments", "Expected exact CAD Sketcher command arguments")
                 data = function(**args)
             elif command == "import_preview":
                 data = self.importer.preview(request.get("args", {}))

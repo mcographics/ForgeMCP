@@ -6,6 +6,9 @@ import base64
 import binascii
 import logging
 import os
+import sys
+import time
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,7 +21,13 @@ from pydantic import Field
 from server.core.actors import ActorDeletePreview, ActorPropertyEdit
 from server.core.assets import AssetPropertyEdit
 from server.core.blender_autorigpro import AutoRigProRequest
+from server.core.blender_cad_sketcher import CADLoftRequest, CADSketchRequest
 from server.core.blender_creative import BlenderCreativeRequest, BlenderTarget
+from server.core.blender_geometry_nodes import (
+    BlenderGeometryNodeRecipe,
+    GeometryNodeGroupName,
+    GeometryNodeGroupPage,
+)
 from server.core.blender_images import (
     ImageFormat,
     View,
@@ -1876,6 +1885,46 @@ async def blender_apply_autorigpro(preview_id: str, confirmation: str, session_i
 
 
 @mcp.tool(annotations=READ_ONLY)
+async def blender_inspect_cad_sketch(sketch_name: str, session_id: str) -> dict[str, Any]:
+    """Read native CAD Sketcher geometry, constraints, dimensions and solver state."""
+    return await connections.dispatch("blender", "cad_sketch_info", session_id,
+                                      {"name": sketch_name})
+
+
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_cad_sketch(request: CADSketchRequest, session_id: str) -> dict[str, Any]:
+    """Preview native CAD Sketcher creation, a dimension change, or a solve.
+
+    Requires the enabled add-on, an explicit session and a bounded typed request.
+    Plans expire, are consumed once, and reject changes to scene/sketch data.
+    """
+    return await connections.dispatch("blender", "cad_sketch_preview", session_id,
+                                      {"request": request.model_dump()})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_cad_sketch(preview_id: str, confirmation: str, session_id: str) -> dict[str, Any]:
+    """Apply one reviewed CAD Sketcher plan; confirmation equals its exact ID.
+
+    Never saves the blend. Check solver status and degrees of freedom in readback.
+    """
+    return await connections.dispatch("blender", "cad_sketch_apply", session_id,
+                                      {"preview_id": preview_id, "confirmation": confirmation})
+
+
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_cad_loft(request: CADLoftRequest, session_id: str) -> dict[str, Any]:
+    """Preview a source-linked mesh loft from solved zero-DOF native sketch sections.
+
+    Use named point rings or circles with equal sample counts. mirror_x shares the
+    same solved source with the opposite side. Bridge solves refresh unedited meshes.
+    Apply with blender_apply_cad_sketch and the returned exact preview ID.
+    """
+    return await connections.dispatch("blender", "cad_loft_preview", session_id,
+                                      {"request": request.model_dump()})
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def blender_render_job_status(job_id: str, session_id: str) -> dict[str, Any]:
     """Inspect a render process, expected frame count, PNG dimensions, output and log paths.
 
@@ -1977,25 +2026,127 @@ async def blender_inspect_mesh_binding(name: str, session_id: str) -> dict[str, 
 
 @mcp.tool(annotations=READ_ONLY)
 async def blender_inspect_rig(
-    name: str, session_id: str, include_weights: bool = False, include_evaluated: bool = False
+    name: str,
+    session_id: str,
+    include_weights: bool = False,
+    include_evaluated: bool = False,
+    max_bones: Annotated[int, Field(strict=True, ge=1, le=2048)] = 2048,
+    bone_start: Annotated[int, Field(strict=True, ge=0, le=2047)] = 0,
+    bone_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 256,
 ) -> dict[str, Any]:
     """Inspect hierarchy, constraints/IK, optional weights and evaluated deformation.
 
-    Reports up to 32 constraints per bone/object with explicit truncation, and
-    rejects rigs with more than 512 pose constraints. Constraint editing is not
-    implied by this read-only inspection.
+    Reports at most 256 constraints per bone/object and 8192 total. Constraint editing
+    is not implied by this read-only inspection.
 
-    Evaluation is bounded to 256 bones, 32 meshes and 100000 total mesh vertices.
+    Inventories page up to 256 bones at a time, with an explicit rig limit bounded
+    to 2048 bones. Evaluation is bounded to 32 meshes and 100000 total vertices.
     Reports up to 256 world-space positions per mesh plus full bounds/counts.
     Optional weight audits scan up to 1000000 vertices and 8000000 assignments,
     reporting per-bone coverage, unweighted vertices and non-normalized weights.
     Includes the modifier stack; output vertex indices need not match source.
     Does not change the scene frame or retain temporary evaluated mesh data.
     """
-    args = {"name": name, "include_weights": include_weights}
+    args = {
+        "name": name,
+        "include_weights": include_weights,
+        "max_bones": max_bones,
+        "bone_start": bone_start,
+        "bone_count": bone_count,
+    }
     if include_evaluated:
         args["include_evaluated"] = True
     return await connections.dispatch("blender", "rig_info", session_id, args)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_list_geometry_node_groups(
+    request: GeometryNodeGroupPage, session_id: str,
+) -> dict[str, Any]:
+    """Page the active Blender file's Geometry Nodes groups and ownership status."""
+    return await connections.dispatch(
+        "blender", "geometry_node_groups", session_id,
+        request.model_dump(exclude_unset=True),
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_inspect_geometry_node_group(
+    request: GeometryNodeGroupName, session_id: str,
+) -> dict[str, Any]:
+    """Inspect a bounded Geometry Nodes tree, sockets, links, and assigned modifiers."""
+    return await connections.dispatch(
+        "blender", "geometry_node_group_info", session_id,
+        request.model_dump(exclude_unset=True),
+    )
+
+
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_geometry_nodes(
+    request: BlenderGeometryNodeRecipe, session_id: str,
+) -> dict[str, Any]:
+    """Preview a typed Geometry Nodes recipe against a temporary node-group copy.
+
+    Supports only the allowlisted node and socket types in the schema. Preview does
+    not save the .blend. Apply the returned preview ID only when authorized.
+    """
+    return await connections.dispatch(
+        "blender", "geometry_nodes_preview", session_id,
+        {"request": request.model_dump(exclude_unset=True)},
+    )
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_geometry_nodes(
+    preview_id: Annotated[str, Field(min_length=1, max_length=64)],
+    confirmation: Annotated[str, Field(min_length=1, max_length=64)],
+    session_id: str,
+) -> dict[str, Any]:
+    """Apply one reviewed Geometry Nodes preview and roll back failed batches.
+
+    Removes only ForgeMCP-owned groups/modifiers. This operation does not save the
+    .blend file; inspect the returned node-group and object state afterward.
+    """
+    return await connections.dispatch(
+        "blender", "geometry_nodes_apply", session_id,
+        {"preview_id": preview_id, "confirmation": confirmation},
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_inspect_character(
+    name: Annotated[str, Field(min_length=1, max_length=256)],
+    session_id: str,
+    shape_key_start: Annotated[int, Field(strict=True, ge=0, le=4096)] = 0,
+    shape_key_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 128,
+    driver_start: Annotated[int, Field(strict=True, ge=0, le=8192)] = 0,
+    driver_count: Annotated[int, Field(strict=True, ge=1, le=128)] = 64,
+    nla_track_start: Annotated[int, Field(strict=True, ge=0, le=512)] = 0,
+    nla_track_count: Annotated[int, Field(strict=True, ge=1, le=64)] = 64,
+    action_start: Annotated[int, Field(strict=True, ge=0, le=4096)] = 0,
+    action_count: Annotated[int, Field(strict=True, ge=1, le=256)] = 128,
+    include_visibility: bool = True,
+    include_evaluated: bool = False,
+) -> dict[str, Any]:
+    """Inspect shape keys, driver targets, Actions, NLA and visibility.
+
+    Optional evaluated mesh counts are limited to topology-preserving modifier
+    stacks and bounded source meshes. Unsupported simulation or topology generation
+    is explicitly reported as not run.
+    """
+    return await connections.dispatch("blender", "character_info", session_id, {
+        "name": name,
+        "shape_key_start": shape_key_start,
+        "shape_key_count": shape_key_count,
+        "driver_start": driver_start,
+        "driver_count": driver_count,
+        "nla_track_start": nla_track_start,
+        "nla_track_count": nla_track_count,
+        "action_start": action_start,
+        "action_count": action_count,
+        "include_visibility": include_visibility,
+        "include_evaluated": include_evaluated,
+    })
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -2114,18 +2265,52 @@ def main():
         ))
     log_root = connections.log_root
     log_root.mkdir(parents=True, exist_ok=True)
+    startup_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     file_log = RotatingFileHandler(
-        log_root / f"server-{os.getpid()}.log",
+        log_root / f"server-{startup_stamp}-{os.getpid()}.log",
         maxBytes=1024 * 1024,
         backupCount=2,
         encoding="utf-8",
     )
     # FastMCP configured the root logger during module import, so a second
     # basicConfig call would silently leave this diagnostic file unattached.
-    file_log.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    formatter = logging.Formatter(
+        "%(asctime)sZ %(levelname)s %(name)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+    formatter.converter = time.gmtime
+    file_log.setFormatter(formatter)
     root_log = logging.getLogger()
     root_log.addHandler(file_log)
     root_log.setLevel(logging.INFO)
+    log = logging.getLogger("majestic_forge")
+    log.info(
+        "ForgeMCP startup: pid=%s python=%s host_mode=%s",
+        os.getpid(),
+        sys.version.split()[0],
+        connections.isolated_config and "isolated" or "production",
+    )
+
+    async def inspect_tool_catalog():
+        tools = await mcp.list_tools()
+        names = {tool.name for tool in tools}
+        required = {
+            "blender_inspect_character",
+            "blender_list_geometry_node_groups",
+            "blender_inspect_geometry_node_group",
+            "blender_preview_geometry_nodes",
+            "blender_apply_geometry_nodes",
+        }
+        log.info(
+            "MCP catalog ready: tool_count=%d required_missing=%s",
+            len(tools),
+            ",".join(sorted(required - names)) or "none",
+        )
+
+    try:
+        asyncio.run(inspect_tool_catalog())
+    except Exception:
+        log.exception("Could not inspect the registered MCP tool catalog before startup")
     mcp.run(transport="stdio")
 
 

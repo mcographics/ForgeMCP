@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Bounded, read-only inspection of Blender armatures and mesh skin weights."""
 
+import json
 import math
 import re
 
@@ -10,6 +11,11 @@ from .automation import RecipeError
 
 MAX_WEIGHT_INSPECTION_VERTICES = 1_000_000
 MAX_WEIGHT_INSPECTION_ASSIGNMENTS = 8_000_000
+MAX_RIG_BONES = 2_048
+MAX_RIG_PAGE_SIZE = 256
+MAX_RIG_CONSTRAINTS = 8_192
+MAX_CONSTRAINTS_PER_BONE = 256
+MAX_RIG_RESPONSE_BYTES = 768 * 1024
 
 
 def validate_ik_setup(op):
@@ -147,8 +153,13 @@ def create_ik_setup(op, created_constraints):
 
 def _constraint_info(constraints):
     """Fixed public properties only; inspecting constraints never evaluates scripts."""
+    if len(constraints) > MAX_CONSTRAINTS_PER_BONE:
+        raise RecipeError(
+            "operation_too_large",
+            f"A bone/object exceeds the {MAX_CONSTRAINTS_PER_BONE}-constraint inspection bound.",
+        )
     output = []
-    for constraint in list(constraints)[:32]:
+    for constraint in constraints:
         item = {"name":constraint.name,"type":constraint.type,
                 "muted":bool(constraint.mute),"influence":float(constraint.influence),
                 "valid":bool(constraint.is_valid),
@@ -168,31 +179,53 @@ def _constraint_info(constraints):
         if any(isinstance(value,(float,int)) and not math.isfinite(value) for value in numbers):
             raise RecipeError("invalid_scene_data", "Constraint contains non-finite settings.")
         output.append(item)
-    return {"count":len(constraints),"items":output,"truncated":len(constraints)>32}
+    return {"count":len(constraints),"items":output,"truncated":False}
 
 
-def rig_info(name, include_weights=False, include_evaluated=False):
+def rig_info(
+    name,
+    include_weights=False,
+    include_evaluated=False,
+    max_bones=MAX_RIG_BONES,
+    bone_start=0,
+    bone_count=MAX_RIG_PAGE_SIZE,
+):
     if (not isinstance(name, str) or not 1 <= len(name) <= 64 or
-            type(include_weights) is not bool or type(include_evaluated) is not bool):
-        raise RecipeError("invalid_arguments", "Expected an armature name and boolean weight flag.")
+            type(include_weights) is not bool or type(include_evaluated) is not bool or
+            type(max_bones) is not int or not 1 <= max_bones <= MAX_RIG_BONES or
+            type(bone_start) is not int or not 0 <= bone_start < MAX_RIG_BONES or
+            type(bone_count) is not int or not 1 <= bone_count <= MAX_RIG_PAGE_SIZE):
+        raise RecipeError("invalid_arguments", "Expected a rig name and bounded bone-page options.")
     scene = bpy.context.scene
     armature = scene.objects.get(name) if scene else None
     if armature is None or armature.type != "ARMATURE":
         raise RecipeError("rig_not_found", "Named armature was not found in the active scene.")
 
     all_bones = list(armature.data.bones)
-    if sum(len(bone.constraints) for bone in armature.pose.bones) > 512:
-        raise RecipeError("operation_too_large", "Rig inspection supports at most 512 pose constraints.")
+    if len(all_bones) > max_bones:
+        raise RecipeError(
+            "operation_too_large",
+            f"Rig contains {len(all_bones)} bones; requested inspection limit is {max_bones} (maximum {MAX_RIG_BONES}).",
+        )
+    total_constraints = sum(len(bone.constraints) for bone in armature.pose.bones) + len(armature.constraints)
+    if total_constraints > MAX_RIG_CONSTRAINTS:
+        raise RecipeError(
+            "operation_too_large",
+            f"Rig exceeds the {MAX_RIG_CONSTRAINTS}-constraint inspection bound.",
+        )
+    if bone_start >= len(all_bones):
+        raise RecipeError("invalid_arguments", "bone_start must identify a bone in this armature.")
+    page_bones = all_bones[bone_start : bone_start + bone_count]
+    page_bone_names = {bone.name for bone in page_bones}
+    all_bone_names = {bone.name for bone in all_bones}
     evaluated = None
     if include_evaluated:
-        if len(all_bones) > 256:
-            raise RecipeError("operation_too_large", "Evaluated pose inspection is limited to 256 bones.")
         if armature.name not in bpy.context.view_layer.objects:
             raise RecipeError("invalid_context", "Armature must be in the active view layer.")
         bpy.context.view_layer.update()
         evaluated = armature.evaluated_get(bpy.context.evaluated_depsgraph_get())
     bones = []
-    for bone in all_bones[:512]:
+    for bone in page_bones:
         head = list(bone.head_local)
         tail = list(bone.tail_local)
         if any(not math.isfinite(float(value)) for value in (*head, *tail, bone.length)):
@@ -268,16 +301,21 @@ def rig_info(name, include_weights=False, include_evaluated=False):
                 raise RecipeError("operation_too_large", "Weight inspection is limited to 32 related meshes.")
             truncated_objects = True
             break
-        if include_weights and (len(all_bones) > 256 or len(related) >= 32):
+        if include_weights and len(related) >= 32:
             raise RecipeError(
                 "operation_too_large",
-                "Weight inspection is limited to 256 bones and 32 related meshes.",
+                "Weight inspection is limited to 32 related meshes.",
+            )
+        if len(obj.vertex_groups) > MAX_RIG_BONES:
+            raise RecipeError(
+                "operation_too_large",
+                f"Related mesh exceeds the {MAX_RIG_BONES}-group inventory bound.",
             )
         entry = {
             "name": obj.name,
             "vertices": len(obj.data.vertices),
-            "vertex_groups": [group.name for group in list(obj.vertex_groups)[:512]],
-            "vertex_groups_truncated": len(obj.vertex_groups) > 512,
+            "vertex_groups": [group.name for group in obj.vertex_groups],
+            "vertex_groups_truncated": False,
         }
         if include_evaluated:
             if len(related) >= 32:
@@ -329,11 +367,11 @@ def rig_info(name, include_weights=False, include_evaluated=False):
             group_bones = {
                 group.index: group.name
                 for group in obj.vertex_groups
-                if group.name in armature.data.bones
+                if group.name in all_bone_names
             }
             stats = {
                 bone.name: {"weighted_vertices": 0, "weight_sum": 0.0, "maximum_weight": 0.0}
-                for bone in armature.data.bones
+                for bone in page_bones
             }
             assignment_count = 0
             weighted_vertices = 0
@@ -355,13 +393,14 @@ def rig_info(name, include_weights=False, include_evaluated=False):
                     bone_name = group_bones.get(assignment.group)
                     if bone_name is None:
                         continue
-                    values = stats[bone_name]
                     weight = float(assignment.weight)
                     if not math.isfinite(weight):
                         raise RecipeError("invalid_scene_data", "Mesh contains a non-finite skin weight.")
-                    values["weighted_vertices"] += 1
-                    values["weight_sum"] += weight
-                    values["maximum_weight"] = max(values["maximum_weight"], weight)
+                    if bone_name in page_bone_names:
+                        values = stats[bone_name]
+                        values["weighted_vertices"] += 1
+                        values["weight_sum"] += weight
+                        values["maximum_weight"] = max(values["maximum_weight"], weight)
                     vertex_weight_sum += weight
                     if vertex.index < 128:
                         if sample_assignments < 512:
@@ -390,13 +429,17 @@ def rig_info(name, include_weights=False, include_evaluated=False):
             entry["vertices_scanned"] = entry["vertices"]
         related.append(entry)
 
-    return {
+    result = {
         "name": armature.name,
         "object_constraints": _constraint_info(armature.constraints),
         "data": armature.data.name,
         "bone_count": len(all_bones),
+        "bone_start": bone_start,
+        "bone_page_count": len(page_bones),
         "bones": bones,
-        "bones_truncated": len(all_bones) > len(bones),
+        "bones_truncated": bone_start + len(page_bones) < len(all_bones),
+        "next_bone_start": bone_start + len(page_bones) if bone_start + len(page_bones) < len(all_bones) else None,
+        "max_bones": max_bones,
         "related_meshes": related,
         "related_meshes_truncated": truncated_objects,
         "weights_included": include_weights,
@@ -404,3 +447,9 @@ def rig_info(name, include_weights=False, include_evaluated=False):
         "evaluated_meshes_included": include_evaluated,
         "evaluated_frame": scene.frame_current if include_evaluated else None,
     }
+    if len(json.dumps(result, separators=(",", ":"), allow_nan=False).encode("utf-8")) > MAX_RIG_RESPONSE_BYTES:
+        raise RecipeError(
+            "operation_too_large",
+            f"Rig page exceeds the {MAX_RIG_RESPONSE_BYTES}-byte response bound; request fewer bones or disable optional details.",
+        )
+    return result

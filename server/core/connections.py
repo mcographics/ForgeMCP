@@ -141,6 +141,9 @@ COMMANDS["blender"].update({
     "mesh_auto_repair_start", "mesh_auto_repair_status", "mesh_auto_repair_cancel",
     "mesh_diagnostics_start", "mesh_diagnostics_status", "mesh_diagnostics_cancel",
     "autorigpro_preview", "autorigpro_apply",
+    "cad_sketch_info", "cad_sketch_preview", "cad_sketch_apply", "cad_loft_preview",
+    "geometry_node_groups", "geometry_node_group_info", "geometry_nodes_preview",
+    "geometry_nodes_apply", "character_info",
 })
 
 
@@ -347,6 +350,7 @@ class ConnectionManager:
         *,
         session_id: str | None = None,
     ) -> dict:
+        started_at = time.monotonic()
         if command not in COMMANDS.get(session.kind, set()):
             raise BridgeError("command_not_allowed", "Command is not in the native allowlist.")
         if self.isolated_config is not None:
@@ -455,12 +459,29 @@ class ConnectionManager:
                 await writer.wait_closed()
 
         try:
-            return await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 exchange(), self.apply_timeout if command.endswith("_apply") else self.timeout
             )
+            if command != "health":
+                log.info(
+                    "Bridge request completed: kind=%s command=%s session=%s latency_ms=%.1f",
+                    session.kind,
+                    command,
+                    session.session_id,
+                    (time.monotonic() - started_at) * 1000,
+                )
+            return result
         except BridgeError:
             raise
         except TimeoutError:
+            if command != "health":
+                log.warning(
+                    "Bridge request timed out: kind=%s command=%s session=%s latency_ms=%.1f",
+                    session.kind,
+                    command,
+                    session.session_id,
+                    (time.monotonic() - started_at) * 1000,
+                )
             if command.endswith("_apply"):
                 raise BridgeError(
                     "outcome_unknown",
@@ -468,10 +489,26 @@ class ConnectionManager:
                 ) from None
             raise BridgeError("timeout", "Editor did not respond before the deadline.") from None
         except OSError:
+            if command != "health":
+                log.warning(
+                    "Bridge request disconnected: kind=%s command=%s session=%s latency_ms=%.1f",
+                    session.kind,
+                    command,
+                    session.session_id,
+                    (time.monotonic() - started_at) * 1000,
+                )
             raise BridgeError(
                 "disconnected", "Editor is closed or its bridge is unavailable."
             ) from None
         except (ValueError, TypeError, AttributeError, RecursionError):
+            if command != "health":
+                log.warning(
+                    "Bridge response invalid: kind=%s command=%s session=%s latency_ms=%.1f",
+                    session.kind,
+                    command,
+                    session.session_id,
+                    (time.monotonic() - started_at) * 1000,
+                )
             raise BridgeError(
                 "invalid_response", "Bridge returned malformed or oversized JSON."
             ) from None

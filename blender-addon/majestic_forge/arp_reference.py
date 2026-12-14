@@ -15,6 +15,7 @@ import bpy
 from mathutils import Vector
 
 from .autorigpro import _addon_info, _operator_context, _target_revision, _validate_context, fail
+from .rigging import MAX_RIG_BONES
 
 
 def vector3(value, label):
@@ -40,8 +41,8 @@ class ARPReferenceEditor:
             fail("invalid_arguments", "Name the exact local ARP armature object.")
         rig = bpy.context.scene.objects.get(target.get("name", ""))
         if (rig is None or rig.type != "ARMATURE" or rig.library or rig.data.library
-                or rig.data.bones.get("c_pos") is None or len(rig.data.bones) > 256):
-            fail("armature_not_found", "A local Auto-Rig Pro armature with at most 256 bones is required.")
+                or rig.data.bones.get("c_pos") is None or len(rig.data.bones) > MAX_RIG_BONES):
+            fail("armature_not_found", f"A local Auto-Rig Pro armature with at most {MAX_RIG_BONES} bones is required.")
         params = request.get("parameters", {})
         if not isinstance(params, dict) or set(params) != {"bones"}:
             fail("invalid_arguments", "Reference parameters must contain only bones.")

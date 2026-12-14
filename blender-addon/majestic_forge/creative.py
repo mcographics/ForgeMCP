@@ -11,13 +11,14 @@ import stat
 import struct
 import subprocess
 import time
-from pathlib import Path
 from array import array
+from pathlib import Path
 
 import bpy
 
 from .automation import RecipeError, action_curves, fingerprint
 from .materials import socket
+from .rigging import MAX_RIG_BONES
 from .security import protect_path
 from .visual import MAX_IMAGE_BYTES, ImageError, ImageStore, png_dimensions
 
@@ -631,8 +632,8 @@ def scene_revision(include_mesh_geometry=True):
                 entry["geometry_hash"] = mesh_revision(obj)
         elif obj.type == "ARMATURE":
             from .autorigpro import _target_revision
-            if len(obj.data.bones) > 256:
-                fail("scene_limit", "Snapshot armatures support at most 256 bones.")
+            if len(obj.data.bones) > MAX_RIG_BONES:
+                fail("scene_limit", f"Scene snapshots support at most {MAX_RIG_BONES} bones per armature.")
             entry["rest"] = _target_revision(obj, [])
             entry["pose"] = [[b.name, [list(row) for row in b.matrix_basis]] for b in obj.pose.bones]
         elif obj.type in {"CURVE", "SURFACE"}:
@@ -665,8 +666,14 @@ class CreativeAutomation:
         self.previews = {}
         self.jobs = {}
         self.images = ImageStore()
-        from .arp_reference import ARPReferenceEditor
-        self.arp_reference = ARPReferenceEditor()
+        self.arp_reference = None
+
+    def _arp_reference_editor(self):
+        if self.arp_reference is None:
+            from .arp_reference import ARPReferenceEditor
+
+            self.arp_reference = ARPReferenceEditor()
+        return self.arp_reference
 
     def validate(self, request):
         if not isinstance(request, dict) or set(request) - REQUEST_FIELDS:
@@ -923,16 +930,28 @@ class CreativeAutomation:
 
     def preview(self, request):
         if isinstance(request, dict) and request.get("type") == "arp_reference_bones":
-            return self.arp_reference.preview(request)
+            return self._arp_reference_editor().preview(request)
         request = json.loads(json.dumps(self.validate(request), allow_nan=False))
         now = time.monotonic()
         self.previews = {k: v for k, v in self.previews.items() if v["expires"] > now}
         if len(self.previews) >= 32:
             fail("preview_limit", "Too many pending creative previews.")
         pid = secrets.token_hex(16)
+        save_context = None
+        revision = None
+        if request["action"] == "save_copy":
+            scene = bpy.context.scene
+            save_context = {
+                "scene_pointer": scene.as_pointer() if scene else None,
+                "scene_name": scene.name if scene else None,
+                "active_file": bpy.data.filepath,
+            }
+        else:
+            revision = scene_revision()
         self.previews[pid] = {
             "request": request,
-            "revision": scene_revision(),
+            "revision": revision,
+            "save_context": save_context,
             "expires": now + 600,
         }
         return {
@@ -946,17 +965,25 @@ class CreativeAutomation:
 
     def apply(self, preview_id, confirmation):
         if isinstance(preview_id, str) and preview_id.startswith("arpref_"):
-            return self.arp_reference.apply(preview_id, confirmation)
+            return self._arp_reference_editor().apply(preview_id, confirmation)
         if not isinstance(preview_id, str) or confirmation != preview_id:
             fail("confirmation_required", "confirmation must equal the reviewed preview_id.")
         plan = self.previews.pop(preview_id, None)
         if plan is None or plan["expires"] <= time.monotonic():
             fail("preview_not_found", "Preview expired, consumed, or not owned by this session.")
-        if plan["revision"] != scene_revision():
-            fail("stale_preview", "Scene content changed after preview.")
         request = self.validate(plan["request"])
         if request["action"] == "save_copy":
+            scene = bpy.context.scene
+            current_context = {
+                "scene_pointer": scene.as_pointer() if scene else None,
+                "scene_name": scene.name if scene else None,
+                "active_file": bpy.data.filepath,
+            }
+            if plan.get("save_context") != current_context:
+                fail("stale_preview", "The active Blender scene or project file changed after preview.")
             return self.save_copy(request)
+        if plan["revision"] != scene_revision():
+            fail("stale_preview", "Scene content changed after preview.")
         if request["action"] == "render":
             return self.start_render(request, preview_id)
         return self.execute(request)
@@ -1303,15 +1330,20 @@ class CreativeAutomation:
                 or bpy.data.filepath != original
             ):
                 fail("save_failed", "Native save-copy did not verify.")
+            digest = hashlib.sha256()
             with dest.open("rb") as f:
                 if f.read(7) != b"BLENDER":
                     fail("save_failed", "Native output is not an uncompressed Blender file.")
+                f.seek(0)
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(chunk)
             return {
                 "state": "saved",
                 "path": str(dest),
                 "bytes": dest.stat().st_size,
-                "sha256": hashlib.sha256(dest.read_bytes()).hexdigest(),
+                "sha256": digest.hexdigest(),
                 "active_file_unchanged": True,
+                "captured_in_memory_scene": True,
                 "reopen_verified": False,
             }
         except Exception:
