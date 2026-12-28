@@ -25,6 +25,12 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ScopedTransaction.h"
+#include "Materials/MaterialExpressionBlackBody.h"
+#include "Materials/MaterialExpressionCameraVectorWS.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionPixelNormalWS.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTime.h"
 #include "ShaderCompiler.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -276,7 +282,7 @@ JObject Inspect(UMaterial* M)
     O->SetStringField(TEXT("object_path"), M->GetPathName());
     O->SetStringField(TEXT("state_id"), M->StateId.ToString());
     O->SetBoolField(TEXT("dirty"), M->GetOutermost()->IsDirty());
-    O->SetStringField(TEXT("domain"), M->MaterialDomain == MD_PostProcess ? TEXT("PostProcess") : TEXT("Other"));
+    O->SetStringField(TEXT("domain"), M->MaterialDomain == MD_PostProcess ? TEXT("PostProcess") : M->MaterialDomain == MD_Surface ? TEXT("Surface") : TEXT("Other"));
     O->SetStringField(TEXT("blendable_location"), M->BlendableLocation == BL_SceneColorAfterTonemapping ? TEXT("SceneColorAfterTonemapping") : TEXT("Other"));
     O->SetObjectField(TEXT("material_settings"), EditableValues(M));
     JArray Nodes;
@@ -493,6 +499,8 @@ bool Compile(UMaterial* M, const JObject& Data, double WaitBudgetSeconds = 45.0,
     return State == EState::Succeeded;
 }
 
+#include "ForgePhotosphere.inl"
+
 bool JasperContrastGraph(UMaterial* M, bool Completed, FString& MultiplyId)
 {
     if (!M || M->GetExpressions().Num() != (Completed ? 4 : 3)) return false;
@@ -613,7 +621,7 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
         Plan = *Found; Previews.Remove(PreviewId); Recipe = Plan.Recipe; bCreate = Plan.bCreate;
     }
     auto R = Recipe.ToSharedRef();
-    if (!Fields(R, {TEXT("asset_path"), TEXT("domain"), TEXT("blendable_location"), TEXT("nodes"), TEXT("connections"), TEXT("properties"), TEXT("updates"), TEXT("action"), TEXT("development_authorization"), TEXT("creation_authorization")}))
+    if (!Fields(R, {TEXT("asset_path"), TEXT("domain"), TEXT("blendable_location"), TEXT("nodes"), TEXT("connections"), TEXT("properties"), TEXT("updates"), TEXT("action"), TEXT("development_authorization"), TEXT("creation_authorization"), TEXT("surface_state"), TEXT("emissive_id"), TEXT("blackbody_id")}))
         return Fail(TEXT("invalid_arguments"), TEXT("Recipe contains unsupported fields."));
     const FString AssetPath = Text(R, TEXT("asset_path"));
     if (!Path(AssetPath)) return Fail(TEXT("invalid_arguments"), TEXT("Destination must be a mounted /Game/ or /JasperPrism/ package path."));
@@ -636,7 +644,11 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
     const bool DestinationAbsent = !FindPackage(nullptr, *AssetPath) && !FPackageName::DoesPackageExist(AssetPath);
     if (bCreate && !DestinationAbsent)
         return Fail(TEXT("asset_exists"), TEXT("Destination exists; material overwrite is forbidden."));
-    if (Text(R, TEXT("domain")) != TEXT("PostProcess") || Text(R, TEXT("blendable_location")) != TEXT("SceneColorAfterTonemapping"))
+    const bool Solar = Text(R,TEXT("domain")) == TEXT("PhotosphereV1");
+    if (Solar && (bCreate || AssetPath != TEXT("/Game/COSMOS/Sun/M_Sun") ||
+        HasAuthorization || HasCreationAuthorization || Text(R,TEXT("action")) == TEXT("compile")))
+        return Fail(TEXT("invalid_recipe"),TEXT("Photosphere requires the exact existing COSMOS Sun and edit or save."));
+    if (!Solar && (Text(R, TEXT("domain")) != TEXT("PostProcess") || Text(R, TEXT("blendable_location")) != TEXT("SceneColorAfterTonemapping")))
         return Fail(TEXT("unsupported_material_settings"), TEXT("This version supports PostProcess at SceneColorAfterTonemapping only."));
     const FString Action = Text(R, TEXT("action"));
     if (Action != TEXT("edit") && Action != TEXT("compile") && Action != TEXT("save"))
@@ -660,7 +672,28 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
     UMaterial* M = bCreate ? nullptr : LoadObject<UMaterial>(nullptr, *ObjectPath(AssetPath));
     if (!bCreate && !M) return Fail(TEXT("asset_not_found"), TEXT("Material asset was not found."));
     if (M && M->GetPathName() != ObjectPath(AssetPath)) return Fail(TEXT("asset_identity_mismatch"), TEXT("Redirected or aliased material destinations are forbidden."));
-    if (M && (M->MaterialDomain != MD_PostProcess || M->BlendableLocation != BL_SceneColorAfterTonemapping))
+    UMaterialExpression* BB = nullptr;
+    if (Solar)
+    {
+        const bool Edit = Action == TEXT("edit");
+        auto* Pin = M->GetExpressionInputForProperty(MP_EmissiveColor);
+        if (Nodes.Num() || Links.Num() || Props.Num() || Updates.Num() || !Pin || !Pin->Expression ||
+            M->MaterialDomain != MD_Surface || M->BlendMode != BLEND_Opaque || !M->GetShadingModels().HasShadingModel(MSM_Unlit) ||
+            M->GetExpressions().Num() != (Edit ? 11 : 26) ||
+            Text(R,TEXT("surface_state")) != Text(Inspect(M),TEXT("state_id")) ||
+            Text(R,TEXT("emissive_id")) != Id(Pin->Expression))
+            return Fail(TEXT("surface_mismatch"),TEXT("Reinspect the original unlit graph or completed template."));
+        for (UMaterialExpression* E : M->GetExpressions())
+        {
+            if (Edit && (E->IsA<UMaterialExpressionScalarParameter>() || E->IsA<UMaterialExpressionVectorParameter>()))
+                return Fail(TEXT("parameter_conflict"),TEXT("Template requires an unparameterized draft."));
+            if (E->IsA<UMaterialExpressionBlackBody>() && Id(E)==Text(R,TEXT("blackbody_id"))) BB=E;
+        }
+        if (!BB || (Edit && (M->GetOutermost()->IsDirty() || !Pin->Expression->IsA<UMaterialExpressionMultiply>())))
+            return Fail(TEXT("unsafe_edit"),TEXT("Expected clean draft with inspected blackbody and multiply output."));
+        Data->SetStringField(TEXT("summary"), Edit ? TEXT("Add 15 nodes using built-in photosphere v1, reconnect Emissive, retain old nodes, back up and validate.") : TEXT("Save only this session's validated photosphere over the unchanged original file."));
+    }
+    if (!Solar && M && (M->MaterialDomain != MD_PostProcess || M->BlendableLocation != BL_SceneColorAfterTonemapping))
         return Fail(TEXT("unsupported_material_settings"), TEXT("Edits preserve domain/location and require a matching post-process material."));
     if (M && (M->GetExpressions().Num() + M->GetEditorComments().Num() > 256 || Json(Inspect(M)).Len() > 400000))
         return Fail(TEXT("graph_limit"), TEXT("Material exceeds complete graph inspection bounds."));
@@ -684,7 +717,17 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
     if (Action == TEXT("save"))
     {
         auto* Owned = Created.Find(AssetPath);
-        if (!Owned || Owned->Get() != M || FPackageName::DoesPackageExist(AssetPath))
+        if (Solar)
+        {
+            FString Original;
+            TArray<uint8> A,B;
+            if (SolarFingerprint != BeforeFingerprint || !SolarBackup.Contains(AssetPath) ||
+                !FPackageName::TryConvertLongPackageNameToFilename(AssetPath,Original,FPackageName::GetAssetPackageExtension()) ||
+                !FFileHelper::LoadFileToArray(A,*Original) || !FFileHelper::LoadFileToArray(B,*SolarBackup[AssetPath]) || A!=B)
+                return Fail(TEXT("stale_surface"),TEXT("No matching session edit and original backup."));
+            Data->SetStringField(TEXT("asset_backup"),SolarBackup[AssetPath]);
+        }
+        else if (!Owned || Owned->Get() != M || FPackageName::DoesPackageExist(AssetPath))
             return Fail(TEXT("save_not_authorized"), TEXT("Saving supports only new unsaved materials created by this bridge session; no existing asset file overwrite."));
         if (Validated.FindRef(AssetPath) != BeforeFingerprint)
             return Fail(TEXT("compile_required"), TEXT("Compile the current graph successfully before previewing save."));
@@ -783,7 +826,7 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
     {
         FString Filename;
         if (!FPackageName::TryConvertLongPackageNameToFilename(AssetPath, Filename, FPackageName::GetAssetPackageExtension()) ||
-            IFileManager::Get().FileExists(*Filename)) return Fail(TEXT("asset_exists"), TEXT("Asset save destination already exists."));
+            (!Solar && IFileManager::Get().FileExists(*Filename))) return Fail(TEXT("asset_exists"), TEXT("Asset save destination already exists."));
         // Revalidate shader state immediately before save; graph fingerprint already matches.
         const auto Quality = static_cast<EMaterialQualityLevel::Type>(GetCachedScalabilityCVars().MaterialQualityLevel);
         const auto* Proof = CompletionProof.Find(AssetPath);
@@ -794,13 +837,13 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
         Data->SetBoolField(TEXT("saved"), Saved);
         Data->SetStringField(TEXT("state"), Saved ? TEXT("saved") : TEXT("save_failed"));
         Data->SetStringField(TEXT("filename"), FPaths::ConvertRelativePathToFull(Filename));
-        if (Saved) { Created.Remove(AssetPath); Validated.Remove(AssetPath); CompletionProof.Remove(AssetPath); }
+        if (Saved) { SolarBackup.Remove(AssetPath); Created.Remove(AssetPath); Validated.Remove(AssetPath); CompletionProof.Remove(AssetPath); }
         return true;
     }
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("MajesticForge/MaterialRecovery");
     IFileManager::Get().MakeDirectory(*Directory, true);
     const FString Journal = Directory / (FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".json"));
-    if (HasAuthorization)
+    if (HasAuthorization || Solar)
     {
         FString OriginalFilename;
         const FString BinaryBackup = FPaths::ChangeExtension(Journal, TEXT("uasset"));
@@ -845,7 +888,7 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
     TArray<UMaterialExpression*> Added;
     TMap<FString, UMaterialExpression*> Resolved = Existing;
     JArray AddedInfo;
-    bool Success = true;
+    bool Success = !Solar || AddPhotosphere(M, BB, Added, AddedInfo);
     for (const auto& V : Nodes)
     {
         auto N = V->AsObject().ToSharedRef();
@@ -913,6 +956,11 @@ bool FForgeMaterials::Handle(const FString& Command, const JObject& Args, JObjec
         Data->SetArrayField(TEXT("created_nodes"), {}); return true;
     }
     M->MarkPackageDirty(); Validated.Add(AssetPath, Fingerprint(M));
+    if (Solar)
+    {
+        SolarBackup.Add(AssetPath,Data->GetStringField(TEXT("asset_backup")));
+        SolarFingerprint=Fingerprint(M);
+    }
     if (SuccessfulMapEvidence) CompletionProof.Add(AssetPath, SuccessfulMapEvidence);
     Data->SetStringField(TEXT("state"), TEXT("completed")); Data->SetArrayField(TEXT("created_nodes"), AddedInfo);
     Data->SetObjectField(TEXT("graph"), Inspect(M)); return true;

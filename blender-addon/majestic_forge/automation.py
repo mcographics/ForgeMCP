@@ -168,6 +168,94 @@ def object_info(name):
     }
 
 
+def scene_objects(name_contains="", object_type="", parent_name="", roots_only=False, offset=0, limit=200):
+    """Page exact active-scene object identities and parent/collection metadata."""
+    if (
+        not isinstance(name_contains, str) or len(name_contains) > 128
+        or not isinstance(object_type, str) or object_type not in {
+            "", "MESH", "EMPTY", "ARMATURE", "CAMERA", "LIGHT", "CURVE", "SURFACE", "FONT"
+        }
+        or not isinstance(parent_name, str) or len(parent_name) > 256
+        or type(roots_only) is not bool
+        or type(offset) is not int or offset < 0
+        or type(limit) is not int or not 1 <= limit <= 256
+    ):
+        raise RecipeError("invalid_arguments", "Use bounded object-catalog filters and pages.")
+    scene = bpy.context.scene
+    if scene is None:
+        raise RecipeError("scene_not_found", "There is no active Blender scene.")
+    needle = name_contains.casefold()
+    candidates = [obj for obj in scene.objects if (
+        (not roots_only or obj.parent is None)
+        and (not object_type or obj.type == object_type)
+        and (not needle or needle in obj.name.casefold())
+        and (not parent_name or (obj.parent is not None and obj.parent.name == parent_name))
+    )]
+    candidates.sort(key=lambda obj: obj.name.casefold())
+    total = len(candidates)
+    page = candidates[offset:offset + limit]
+    matches = []
+    for obj in page:
+        parent = obj.parent
+        root = obj
+        while root.parent is not None:
+            root = root.parent
+        location = [float(value) for value in obj.matrix_world.translation]
+        bounds = None
+        if obj.type == "MESH":
+            points = []
+            for corner in obj.bound_box:
+                matrix = obj.matrix_world
+                x, y, z = corner
+                points.append((
+                    matrix[0][0] * x + matrix[0][1] * y + matrix[0][2] * z + matrix[0][3],
+                    matrix[1][0] * x + matrix[1][1] * y + matrix[1][2] * z + matrix[1][3],
+                    matrix[2][0] * x + matrix[2][1] * y + matrix[2][2] * z + matrix[2][3],
+                ))
+            if points:
+                bounds = {
+                    "min": [min(point[axis] for point in points) for axis in range(3)],
+                    "max": [max(point[axis] for point in points) for axis in range(3)],
+                }
+        action = obj.animation_data.action.name if obj.animation_data and obj.animation_data.action else None
+        matches.append({
+            "name": obj.name,
+            "type": obj.type,
+            "parent": parent.name if parent else None,
+            "root": root.name,
+            "collections": [collection.name for collection in obj.users_collection],
+            "location_world": location,
+            "bounds_world": bounds,
+            "mesh_counts": {
+                "vertices": len(obj.data.vertices),
+                "edges": len(obj.data.edges),
+                "faces": len(obj.data.polygons),
+                "users": obj.data.users,
+            } if obj.type == "MESH" else None,
+            "direct_child_count": len(obj.children),
+            "constraint_count": len(obj.constraints),
+            "modifier_count": len(obj.modifiers),
+            "action": action,
+            "has_animation_data": bool(
+                obj.animation_data and (obj.animation_data.action or obj.animation_data.drivers or len(obj.animation_data.nla_tracks))
+            ),
+            "hidden": bool(obj.hide_viewport or obj.hide_get()),
+        })
+    return {
+        "scene": scene.name,
+        "total": total,
+        "offset": offset,
+        "objects": matches,
+        "truncated": offset + limit < total,
+        "filters": {
+            "name_contains": name_contains,
+            "object_type": object_type,
+            "parent_name": parent_name,
+            "roots_only": roots_only,
+        },
+    }
+
+
 def _validate_inspection_geometry(mesh):
     try:
         active_geometry_limits().check_counts(

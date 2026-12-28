@@ -92,6 +92,14 @@ MESH_OPERATORS = {
     "mesh.select_interior_faces",
     "mesh.select_face_by_sides",
 }
+# Operators are executable only after this exact native path has passed a real
+# Blender integration test. Other catalog entries remain discovery-only even if
+# their parameters can be introspected or they appear in an older allowlist.
+VERIFIED_OPERATOR_EXECUTION = {
+    "mesh.primitive_uv_sphere_add": "create_object",
+    "mesh.subdivide": "mesh_operator",
+    "object.origin_set": "origin_to_geometry",
+}
 SIMPLE = {"BOOLEAN", "INT", "FLOAT", "ENUM"}
 TARGET_KINDS = {
     "scene",
@@ -152,6 +160,7 @@ REQUEST_FIELDS = {
     "path",
     "frame_start",
     "frame_end",
+    "use_saved_file",
     "assign_to",
     "make_active",
 }
@@ -248,14 +257,14 @@ def list_commands(query="", offset=0, limit=100):
             matches.append(
                 {
                     "identifier": identifier,
-                    "execution": "create_object"
-                    if identifier in PRIMITIVES
-                    else "mesh_operator"
-                    if identifier in MESH_OPERATORS
-                    else "discovery_only",
-                    "reason": "Reviewed typed operation"
-                    if identifier in PRIMITIVES | MESH_OPERATORS
-                    else "Requires a dedicated context/authorization adapter; catalog presence does not authorize execution.",
+                    "execution": VERIFIED_OPERATOR_EXECUTION.get(identifier, "discovery_only"),
+                    "reason": (
+                        "Dedicated single-object preview/apply adapter; scratch and disposable-asset Blender tests passed."
+                        if identifier == "object.origin_set"
+                        else "Typed preview/apply adapter with a real Blender integration test."
+                        if identifier in VERIFIED_OPERATOR_EXECUTION
+                        else "Registered for schema discovery; no qualified executable adapter and real Blender test are recorded."
+                    ),
                 }
             )
     return {
@@ -281,11 +290,7 @@ def inspect_command(identifier):
         "parameters": [
             property_schema(p) for p in list(rna.properties)[:128] if p.identifier != "rna_type"
         ],
-        "execution": "create_object"
-        if identifier in PRIMITIVES
-        else "mesh_operator"
-        if identifier in MESH_OPERATORS
-        else "discovery_only",
+        "execution": VERIFIED_OPERATOR_EXECUTION.get(identifier, "discovery_only"),
         "poll_in_current_context": poll,
         "parameters_truncated": len(rna.properties) > 128,
     }
@@ -576,7 +581,34 @@ def mesh_revision(obj):
     return digest.hexdigest()
 
 
-def scene_revision(include_mesh_geometry=True):
+def _is_tanya_photo_studio_render(request):
+    """Recognize the bounded Tanya studio path for its oversized source meshes."""
+    scene = bpy.context.scene
+    studio = bpy.data.collections.get("TANYA — PHOTO STUDIO")
+    path = Path(bpy.data.filepath)
+    if not (
+        isinstance(request, dict)
+        and request.get("action") == "render"
+        and scene
+        and scene.name == "Tanya Editing"
+        and scene.get("tanya_photo_studio_enabled") is True
+        and studio
+        and studio.get("tanya_photo_studio_owner") == "ForgeMCP"
+        and (path.stem.startswith("Tanya_PhotoStudio_Working_") or path.name == "Tanya_Photo_Studio.blend")
+    ):
+        return False
+    body = scene.objects.get("Genesis 8.1 Female Mesh")
+    playback = scene.objects.get("Tanya Playback - Genesis 8.1 Female Mesh")
+    modifier = "Tanya Photo Studio Render Density"
+    return bool(
+        body and playback
+        and body.modifiers.get(modifier) and playback.modifiers.get(modifier)
+        and body.modifiers[modifier].node_group
+        and body.modifiers[modifier].node_group.get("tanya_photo_studio_owner") == "ForgeMCP"
+    )
+
+
+def scene_revision(include_mesh_geometry=True, include_photo_studio_meshes=False):
     scene = bpy.context.scene
     if len(scene.objects) > 2000:
         fail("scene_limit", "Creative snapshots support at most 2000 objects.")
@@ -653,11 +685,91 @@ def scene_revision(include_mesh_geometry=True):
         elif obj.data:
             entry["data"] = property_values(obj.data)
         state["objects"].append(entry)
+    if include_photo_studio_meshes:
+        # Hash Tanya's four source/cache meshes separately while leaving the
+        # generic million-vertex creative snapshot ceiling unchanged.
+        for name in (
+            "Genesis 8.1 Female Mesh",
+            "Tanya Playback - Genesis 8.1 Female Mesh",
+            "Tanya Point Samples - Original",
+            "Tanya Face Microdots Cache Original",
+        ):
+            obj = scene.objects.get(name)
+            if obj and obj.type == "MESH":
+                state.setdefault("photo_studio_meshes", {})[name] = mesh_revision(obj)
     for m in bpy.data.materials:
         state["materials"].append([m.name, graph_state(m.node_tree)])
     for g in bpy.data.node_groups:
         state["groups"].append([g.name, graph_state(g)])
     return hashlib.sha256(json.dumps(state, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def creative_revision(request):
+    """Fingerprint the parts a reviewed action depends on.
+
+    A render saves the current scene at apply time. Camera creation and render
+    settings edits do not read or mutate mesh topology.
+    """
+    action = request["action"]
+    target = request.get("target") or {}
+    metadata_only = (
+        action == "render"
+        or (action == "create_object" and request.get("type") == "CAMERA")
+        or (
+            action == "edit_properties"
+            and target.get("kind") in {"camera", "render", "image_settings", "view_settings"}
+        )
+    )
+    return scene_revision(
+        include_mesh_geometry=not metadata_only,
+        include_photo_studio_meshes=_is_tanya_photo_studio_render(request),
+    )
+
+
+def stream_file_digest(source, destination=None):
+    digest = hashlib.sha256()
+    while chunk := source.read(1024 * 1024):
+        digest.update(chunk)
+        if destination is not None:
+            destination.write(chunk)
+    return digest.hexdigest()
+
+
+def saved_render_revision():
+    """Fingerprint the explicitly requested on-disk file without walking its geometry."""
+    filepath = bpy.data.filepath
+    path = Path(filepath)
+    if not filepath or path.suffix.lower() != ".blend" or not path.is_file():
+        fail("saved_render_unavailable", "Save and open a .blend file before rendering it.")
+    try:
+        with path.open("rb") as source:
+            digest = stream_file_digest(source)
+    except OSError:
+        fail("saved_render_unavailable", "Cannot read the saved Blender file.")
+    scene = bpy.context.scene
+    render = scene.render
+    return (
+        str(path),
+        digest,
+        scene.name,
+        scene.as_pointer(),
+        render.engine,
+        render.resolution_x,
+        render.resolution_y,
+        render.resolution_percentage,
+        scene.camera.name if scene.camera else None,
+    )
+
+
+def copy_reviewed_render(revision, destination):
+    path, expected, *_ = revision
+    try:
+        with Path(path).open("rb") as source, destination.open("xb") as target:
+            actual = stream_file_digest(source, target)
+    except OSError:
+        fail("save_failed", "Cannot stage the reviewed Blender file.")
+    if actual != expected:
+        fail("stale_preview", "Saved Blender file changed while staging the render.")
 
 
 class CreativeAutomation:
@@ -679,6 +791,9 @@ class CreativeAutomation:
         if not isinstance(request, dict) or set(request) - REQUEST_FIELDS:
             fail("invalid_arguments", "Unknown creative request fields.")
         action = request.get("action")
+        use_saved_file = request.get("use_saved_file", False)
+        if type(use_saved_file) is not bool or (use_saved_file and action != "render"):
+            fail("invalid_arguments", "use_saved_file is only supported for rendering.")
         if bpy.context.mode != "OBJECT":
             fail(
                 "context_not_supported",
@@ -703,6 +818,11 @@ class CreativeAutomation:
                     "Object creation type is outside the native creation catalog.",
                 )
             if kind in PRIMITIVES:
+                if VERIFIED_OPERATOR_EXECUTION.get(kind) != "create_object":
+                    fail(
+                        "operator_discovery_only",
+                        "This Blender operator is searchable but is not executable until its typed adapter passes a real Blender test.",
+                    )
                 op = operator(kind)
                 for key, value in request.get("parameters", {}).items():
                     prop = op.get_rna_type().properties.get(key)
@@ -853,6 +973,11 @@ class CreativeAutomation:
                 fail(
                     "operator_not_allowed", "Use an audited mesh operator from the command catalog."
                 )
+            if VERIFIED_OPERATOR_EXECUTION.get(kind) != "mesh_operator":
+                fail(
+                    "operator_discovery_only",
+                    "This Blender operator is searchable but is not executable until its typed adapter passes a real Blender test.",
+                )
             op = operator(kind)
             for key, value in request.get("parameters", {}).items():
                 prop = op.get_rna_type().properties.get(key)
@@ -939,6 +1064,7 @@ class CreativeAutomation:
         pid = secrets.token_hex(16)
         save_context = None
         revision = None
+        saved_render = saved_render_revision() if request.get("use_saved_file") else None
         if request["action"] == "save_copy":
             scene = bpy.context.scene
             save_context = {
@@ -946,12 +1072,13 @@ class CreativeAutomation:
                 "scene_name": scene.name if scene else None,
                 "active_file": bpy.data.filepath,
             }
-        else:
-            revision = scene_revision()
+        elif saved_render is None:
+            revision = creative_revision(request)
         self.previews[pid] = {
             "request": request,
             "revision": revision,
             "save_context": save_context,
+            "saved_render": saved_render,
             "expires": now + 600,
         }
         return {
@@ -959,6 +1086,11 @@ class CreativeAutomation:
             "expires_in_seconds": 600,
             "scene": bpy.context.scene.name,
             "changes": request,
+            **({"render_source": {
+                "path": saved_render[0],
+                "sha256": saved_render[1],
+                "includes_unsaved_changes": False,
+            }} if saved_render is not None else {}),
             "saves_file": request["action"] in {"save_copy", "render"},
             "limitation": "One reviewed operation per transaction. Render returns a job, not completed frames. Save is a new copy; no overwrite.",
         }
@@ -982,7 +1114,12 @@ class CreativeAutomation:
             if plan.get("save_context") != current_context:
                 fail("stale_preview", "The active Blender scene or project file changed after preview.")
             return self.save_copy(request)
-        if plan["revision"] != scene_revision():
+        saved_render = plan["saved_render"]
+        if saved_render is not None:
+            if saved_render != saved_render_revision():
+                fail("stale_preview", "Saved Blender file or active scene changed after preview.")
+            return self.start_render(request, preview_id, saved_render)
+        if plan["revision"] != creative_revision(request):
             fail("stale_preview", "Scene content changed after preview.")
         if request["action"] == "render":
             return self.start_render(request, preview_id)
@@ -1353,7 +1490,7 @@ class CreativeAutomation:
                 "Save-copy failed. Inspect the destination before retrying; any partial output is retained.",
             )
 
-    def start_render(self, r, pid):
+    def start_render(self, r, pid, saved_render=None):
         if sum(job["process"].poll() is None for job in self.jobs.values()) >= 2:
             fail("render_busy", "At most two render jobs may run concurrently.")
         self.root.mkdir(parents=True, exist_ok=True)
@@ -1362,7 +1499,10 @@ class CreativeAutomation:
         folder.mkdir()
         protect_path(folder)
         snapshot = folder / "scene.blend"
-        self.save_copy({"path": str(snapshot)})
+        if saved_render is None:
+            self.save_copy({"path": str(snapshot)})
+        else:
+            copy_reviewed_render(saved_render, snapshot)
         # Frame output is private to the new job. Neither the user's scene nor preferences are changed.
         scene = bpy.context.scene
         command = [

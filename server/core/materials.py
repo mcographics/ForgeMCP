@@ -268,3 +268,17 @@ class MaterialRecipe(MaterialModel):
         for node in edges:
             visit(node)
         return self
+
+
+class PhotosphereRecipe(MaterialModel):
+    """Reviewed fixed shader. No client-supplied code or arbitrary target."""
+
+    asset_path: Literal["/Game/COSMOS/Sun/M_Sun"]
+    action: Literal["edit", "save"]
+    surface_state: Annotated[str, Field(pattern=r"^[0-9A-Fa-f]{32}$")]
+    blackbody_id: Annotated[str, Field(pattern=r"^[0-9A-Fa-f]{32}$")]
+    emissive_id: Annotated[str, Field(pattern=r"^[0-9A-Fa-f]{32}$")]
+
+    def native(self):
+        return dict(self.model_dump(), domain="PhotosphereV1", nodes=[],
+                    properties=[], updates=[], connections=[])

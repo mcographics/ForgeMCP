@@ -143,7 +143,9 @@ COMMANDS["blender"].update({
     "autorigpro_preview", "autorigpro_apply",
     "cad_sketch_info", "cad_sketch_preview", "cad_sketch_apply", "cad_loft_preview",
     "geometry_node_groups", "geometry_node_group_info", "geometry_nodes_preview",
-    "geometry_nodes_apply", "character_info",
+    "geometry_nodes_apply", "character_info", "pose_cleanup_preview", "pose_cleanup_apply",
+    "photo_studio_preview", "photo_studio_apply", "object_catalog",
+    "origin_preview", "origin_apply",
 })
 
 
@@ -458,10 +460,25 @@ class ConnectionManager:
                 writer.close()
                 await writer.wait_closed()
 
+        request_body = (args or {}).get("request")
+        hashes_saved_blend = (
+            session.kind == "blender"
+            and command == "creative_preview"
+            and isinstance(request_body, dict)
+            and request_body.get("action") == "render"
+            and request_body.get("use_saved_file") is True
+        )
+        measures_density = (
+            session.kind == "blender" and command == "photo_studio_preview"
+            and request_body == {"action": "portrait_body_density"}
+        )
+        timeout = self.apply_timeout if command.endswith("_apply") or hashes_saved_blend or measures_density else self.timeout
+        if command == "photo_studio_apply" and session.kind == "blender" and os.environ.get("FORGE_TANYA_FACE_WORKER") == "1":
+            timeout = 360
+            if os.environ.get("FORGE_TANYA_ARRIVAL_PREVIEW") == "1":
+                timeout = 1200
         try:
-            result = await asyncio.wait_for(
-                exchange(), self.apply_timeout if command.endswith("_apply") else self.timeout
-            )
+            result = await asyncio.wait_for(exchange(), timeout)
             if command != "health":
                 log.info(
                     "Bridge request completed: kind=%s command=%s session=%s latency_ms=%.1f",

@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.utilities.types import Image
@@ -35,6 +35,7 @@ from server.core.blender_images import (
     ViewportRequest,
     image_content,
 )
+from server.core.blender_origin import BlenderOriginRequest
 from server.core.blueprint_inspection import (
     BlueprintExecutionTraceRequest,
     BlueprintGraphListRequest,
@@ -67,7 +68,9 @@ from server.core.materials import (
     MaterialInstanceRequest,
     MaterialPath,
     MaterialRecipe,
+    PhotosphereRecipe,
 )
+from server.core.photo_studio import PhotoStudioApply, PhotoStudioRequest
 from server.core.recipes import (
     ActorRecipe,
     BlueprintEditRecipe,
@@ -488,6 +491,30 @@ async def unreal_get_selected_actors(
 async def blender_scene_info(session_id: str | None = None) -> dict[str, Any]:
     """Read Blender version, active file, scene, object summary, and frame settings."""
     return await connections.dispatch("blender", "scene_info", session_id)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def blender_list_objects(
+    session_id: str,
+    name_contains: Annotated[str, Field(max_length=128)] = "",
+    object_type: Literal["", "MESH", "EMPTY", "ARMATURE", "CAMERA", "LIGHT", "CURVE", "SURFACE", "FONT"] = "",
+    parent_name: Annotated[str, Field(max_length=256)] = "",
+    roots_only: bool = False,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=256)] = 200,
+) -> dict[str, Any]:
+    """Page active-scene objects with parent roots, collection and bounds metadata."""
+    return await connections.dispatch(
+        "blender", "object_catalog", session_id,
+        {
+            "name_contains": name_contains,
+            "object_type": object_type,
+            "parent_name": parent_name,
+            "roots_only": roots_only,
+            "offset": offset,
+            "limit": limit,
+        },
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -1539,6 +1566,18 @@ async def unreal_apply_material(preview_id: str, confirmation: str, session_id: 
 
 
 @mcp.tool(annotations=PREVIEW)
+async def unreal_preview_photosphere(recipe: PhotosphereRecipe, session_id: str) -> dict[str, Any]:
+    """Preview COSMOS M_Sun v1 edit or separate save. Requires the upgraded native bridge.
+
+    Inspect first. Supply state_id, BlackBody node GUID and current Emissive source GUID.
+    Edit retains old nodes, replaces the output and validates shaders with binary recovery.
+    Apply via unreal_apply_material_edits. Reinspect before requesting save.
+    """
+    return await connections.dispatch("unreal", "material_edit_preview", session_id,
+                                      {"recipe": recipe.native()})
+
+
+@mcp.tool(annotations=PREVIEW)
 async def unreal_preview_material_edits(recipe: MaterialRecipe, session_id: str) -> dict[str, Any]:
     """Review additive graph edits or an isolated compile/save action for an exact asset.
 
@@ -1846,7 +1885,9 @@ async def blender_preview_creative(request: BlenderCreativeRequest, session_id: 
     jobs. No unrestricted scripts, existing-file overwrite or arbitrary operators.
     Render uses a saved snapshot in a separate process, preserving the interactive scene.
     """
-    return await connections.dispatch("blender", "creative_preview", session_id, {"request": request.model_dump()})
+    # Keep legacy Blender adapters compatible for the existing preview path.
+    payload = request.model_dump(exclude={"use_saved_file"} if not request.use_saved_file else None)
+    return await connections.dispatch("blender", "creative_preview", session_id, {"request": payload})
 
 
 @mcp.tool(annotations=MUTATION)
@@ -1858,6 +1899,27 @@ async def blender_apply_creative(preview_id: str, confirmation: str, session_id:
     """
     return await connections.dispatch("blender", "creative_apply", session_id,
                                       {"preview_id": preview_id, "confirmation": confirmation})
+
+
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_origin_to_geometry(request: BlenderOriginRequest, session_id: str) -> dict[str, Any]:
+    """Preview Origin to Geometry for one exact mesh object; flagged pivots are rejected."""
+    return await connections.dispatch(
+        "blender", "origin_preview", session_id, request.model_dump()
+    )
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_origin_to_geometry(
+    preview_id: Annotated[str, Field(min_length=32, max_length=32)],
+    confirmation: Annotated[str, Field(min_length=32, max_length=32)],
+    session_id: str,
+) -> dict[str, Any]:
+    """Run one reviewed native Origin to Geometry operation on exactly one mesh object."""
+    return await connections.dispatch(
+        "blender", "origin_apply", session_id,
+        {"preview_id": preview_id, "confirmation": confirmation},
+    )
 
 
 @mcp.tool(annotations=PREVIEW)
@@ -2113,6 +2175,59 @@ async def blender_apply_geometry_nodes(
     )
 
 
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_pose_cleanup(
+    session_id: str, mode: Literal["cleanup", "cycle", "build_daz", "probe_daz"] = "cleanup",
+) -> dict[str, Any]:
+    """Inventory transient Tanya helpers on a background Tanya_PoseMaintenance_ copy.
+
+    Cleanup removes matched overlays, targets, filters and inactive marked motion proxies.
+    Cycle tests two helper lifetimes. build_daz uses Tanya Workspace to create a separate
+    DAZ controller with muted source links on a clean background copy. probe_daz tests
+    1 cm hand and heel movements on a disposable rig copy and restores original mode.
+    """
+    return await connections.dispatch("blender", "pose_cleanup_preview", session_id, {"mode": mode})
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_pose_cleanup(
+    session_id: str, preview_id: Annotated[str, Field(min_length=32, max_length=32)],
+    confirmation: Annotated[str, Field(min_length=32, max_length=32)],
+) -> dict[str, Any]:
+    """Consume a reviewed maintenance preview. Disk backup first, no automatic save."""
+    return await connections.dispatch(
+        "blender", "pose_cleanup_apply", session_id,
+        {"preview_id": preview_id, "confirmation": confirmation},
+    )
+
+
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_photo_studio(
+    session_id: str, request: PhotoStudioRequest,
+) -> dict[str, Any]:
+    """Preview a Tanya studio build or a fixed camera/render setup on its isolated copy."""
+    payload = (
+        {"action": request.action}
+        if request.action != "configure"
+        else request.model_dump(exclude_none=True)
+    )
+    return await connections.dispatch(
+        "blender", "photo_studio_preview", session_id,
+        {"request": payload},
+    )
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_photo_studio(
+    session_id: str, request: PhotoStudioApply,
+) -> dict[str, Any]:
+    """Apply one reviewed studio build/configuration. This does not save the blend."""
+    return await connections.dispatch(
+        "blender", "photo_studio_apply", session_id,
+        request.model_dump(),
+    )
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def blender_inspect_character(
     name: Annotated[str, Field(min_length=1, max_length=256)],
@@ -2227,6 +2342,36 @@ async def blender_apply_export(
         "blender", "export_apply", session_id,
         {"preview_id": preview_id, "confirmation": confirmation},
     )
+
+
+@mcp.tool(annotations=PREVIEW)
+async def blender_preview_import(
+    transfer_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+    artifact_bytes: Annotated[int, Field(ge=23, le=64 * 1024 * 1024)],
+    artifact_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")],
+    object_name: Annotated[str, Field(min_length=1, max_length=63)],
+    binding_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+    session_id: str,
+    format: Literal["fbx", "obj"] = "fbx",
+) -> dict[str, Any]:
+    """Preview import of a checksum-verified staged static FBX or bounded OBJ."""
+    return await connections.dispatch("blender", "import_preview", session_id, {
+        "args": {"transfer_id": transfer_id, "artifact_bytes": artifact_bytes,
+                 "artifact_sha256": artifact_sha256, "object_name": object_name,
+                 "binding_id": binding_id, "format": format},
+    })
+
+
+@mcp.tool(annotations=MUTATION)
+async def blender_apply_import(
+    preview_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+    confirmation: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+    session_id: str,
+) -> dict[str, Any]:
+    """Import exactly one reviewed static mesh from its staged transfer artifact."""
+    return await connections.dispatch("blender", "import_apply", session_id,
+                                      {"args": {"preview_id": preview_id,
+                                                "confirmation": confirmation}})
 
 
 @mcp.tool(annotations=READ_ONLY)

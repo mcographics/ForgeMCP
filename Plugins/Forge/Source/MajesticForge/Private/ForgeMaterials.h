@@ -18,7 +18,9 @@ class FForgeMaterials
         double Expires;
     };
     TMap<FString, FPreview> Previews;
-    // Saving is limited to fresh assets created by this bridge session.
+    // Only the reviewed photosphere can overwrite an existing file, with verified recovery.
+    TMap<FString, FString> SolarBackup;
+    FString SolarFingerprint;
     TMap<FString, TWeakObjectPtr<UMaterial>> Created;
     TMap<FString, FString> Validated;
     // Positive engine-result evidence is pinned to the exact map, never a stale hash.
@@ -26,5 +28,5 @@ class FForgeMaterials
 public:
     bool Handle(const FString& Command, const TSharedRef<FJsonObject>& Args,
         TSharedRef<FJsonObject> Data, FString& Code, FString& Message);
-    void Reset() { Previews.Empty(); Created.Empty(); Validated.Empty(); CompletionProof.Empty(); }
+    void Reset() { SolarBackup.Empty(); SolarFingerprint.Empty(); Previews.Empty(); Created.Empty(); Validated.Empty(); CompletionProof.Empty(); }
 };

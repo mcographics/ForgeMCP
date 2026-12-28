@@ -1,0 +1,12 @@
+
+[mcp_servers.forgemcp]
+command = "G:/Unreal Engine Projects/ForgeMCP/.venv/Scripts/python.exe"
+args = ["-B", "-m", "server.bootstrap"]
+cwd = "G:/Unreal Engine Projects/ForgeMCP"
+startup_timeout_sec = 60
+tool_timeout_sec = 30
+
+[mcp_servers.forgemcp.env]
+FORGE_PROJECT_ROOT = "G:/Unreal Engine Projects/ForgeMCP"
+FORGE_UNREAL_SESSION_DIR = "C:/Users/Kenne/AppData/Local/MajesticForge/sessions"
+

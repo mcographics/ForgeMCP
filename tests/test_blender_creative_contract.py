@@ -17,6 +17,8 @@ def test_native_creation_parameters_survive_typed_contract():
 @pytest.mark.parametrize(
     "payload",
     [
+        {"action": "create_object", "use_saved_file": True},
+        {"action": "render", "use_saved_file": "true"},
         {"action": "eval", "code": "1+1"},
         {"action": "render", "frame_start": 5, "frame_end": 1},
         {"action": "render", "frame_start": 1, "frame_end": 1001},
@@ -39,3 +41,8 @@ def test_invalid_outer_requests_rejected(payload):
 def test_no_arbitrary_target_traversal(target):
     with pytest.raises(ValidationError):
         BlenderTarget(**target)
+
+
+def test_saved_file_render_is_explicit():
+    assert not BlenderCreativeRequest(action="render").use_saved_file
+    assert BlenderCreativeRequest(action="render", use_saved_file=True).use_saved_file

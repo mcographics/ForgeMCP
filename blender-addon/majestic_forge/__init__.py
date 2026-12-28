@@ -27,6 +27,8 @@ MODULE_RELOAD_ORDER = (
     "rigging",
     "character_inspection",
     "geometry_nodes",
+    "pose_cleanup",
+    "photo_studio",
     "visual",
     "topology",
     "mesh_repair",
@@ -38,6 +40,7 @@ MODULE_RELOAD_ORDER = (
     "cad_sketcher",
     "cad_loft",
     "creative",
+    "origin",
     "skinning",
     "exporting",
     "importing",
@@ -56,6 +59,9 @@ from . import (
     creative,
     geometry_nodes,
     mesh_repair,
+    origin,
+    photo_studio,
+    pose_cleanup,
     topology,
     transfer_ui,
     ui_diagnostics,
@@ -71,6 +77,7 @@ from .automation import (
     mesh_geometry_info,
     mesh_uv_info,
     object_info,
+    scene_objects,
 )
 from .exporting import StaticMeshExporter
 from .geometry_capacity import (
@@ -90,7 +97,7 @@ from .skinning import skin_info
 bl_info = {
     "name": "ForgeMCP",
     "author": "Majestic Creations",
-    "version": (0, 2, 51),
+    "version": (0, 2, 54),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > ForgeMCP; Preferences > Add-ons",
     "description": "Authenticated native inspection and reviewed scene recipes for ForgeMCP",
@@ -100,7 +107,7 @@ _bridge = None
 _ui_registered = False
 _exit_registered = False
 _next_redraw = 0.0
-ADDON_VERSION = "0.2.51-alpha.2"
+ADDON_VERSION = "0.2.54-alpha.1"
 BRIDGE_PROTOCOL_VERSION = 1
 TRANSFER_CONTRACT_VERSION = 1
 _logo_previews = None
@@ -220,8 +227,11 @@ class Bridge:
         self.exporter = StaticMeshExporter(root / "transfers" / self.session_id)
         self.importer = StaticMeshImporter(root / "transfers" / self.session_id)
         self.creative = creative.CreativeAutomation(root / "renders" / self.session_id)
+        self.origin = origin.OriginToGeometry()
         self.autorigpro = autorigpro.AutoRigProAutomation()
         self.cad_sketcher = cad_sketcher.CADSketcherAutomation()
+        self.pose_cleanup = pose_cleanup.PoseCleanup()
+        self.photo_studio = photo_studio.PhotoStudioAutomation()
         self.geometry_nodes = geometry_nodes.GeometryNodeAutomation()
         self.images = self.creative.images
         self.topology_jobs = topology.TopologyJobManager()
@@ -263,6 +273,21 @@ class Bridge:
                 return self.error(request_id, "unauthorized", "Session authentication failed.")
             self.last_request = time.monotonic()
             command = request.get("command")
+            if _maintenance_active and command not in {
+                "health", "scene_info", "object_info", "rig_info", "material_info", "creative_properties",
+                "pose_cleanup_preview", "pose_cleanup_apply", "creative_preview", "creative_apply",
+                "photo_studio_preview", "photo_studio_apply", "render_job_info", "render_image",
+                "image_chunk", "image_release",
+            }:
+                return self.error(request_id, "command_not_allowed", "Maintenance worker only.")
+            if (_maintenance_active and command == "creative_preview"
+                    and request.get("args", {}).get("request", {}).get("action") not in {"save_copy", "render"}):
+                return self.error(request_id, "command_not_allowed", "Only save_copy and render are supported.")
+            if _maintenance_active and command == "creative_apply":
+                preview_id = request.get("args", {}).get("preview_id", "")
+                planned = self.creative.previews.get(preview_id, {}).get("request", {})
+                if planned.get("action") not in {"save_copy", "render"}:
+                    return self.error(request_id, "command_not_allowed", "Only save_copy and render are supported.")
             if not isinstance(request.get("args", {}), dict):
                 return self.error(request_id, "invalid_arguments", "args must be an object.")
             if command == "health":
@@ -273,7 +298,7 @@ class Bridge:
                     "version": ADDON_VERSION,
                     "blender_version": bpy.app.version_string,
                     "read_only": False,
-                    "capabilities": ["scene_info", "object_info", "animation_info", "mesh_geometry_info", "mesh_edge_info", "mesh_uv_info", "material_info", "rig_info", "skin_info", "scene_preview", "scene_apply", "export_preview", "export_apply", "binding_info", "binding_commit_preview", "binding_commit_apply", "import_preview", "import_apply", "command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel"],
+                    "capabilities": ["scene_info", "object_info", "object_catalog", "animation_info", "mesh_geometry_info", "mesh_edge_info", "mesh_uv_info", "material_info", "rig_info", "skin_info", "scene_preview", "scene_apply", "export_preview", "export_apply", "binding_info", "binding_commit_preview", "binding_commit_apply", "import_preview", "import_apply", "command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel", "photo_studio_preview", "photo_studio_apply"],
                 }
                 data["capabilities"].extend([
                     "viewport_capture", "render_image", "image_chunk", "image_release",
@@ -285,7 +310,8 @@ class Bridge:
                     "autorigpro_preview", "autorigpro_apply",
                     "cad_sketch_info", "cad_sketch_preview", "cad_sketch_apply", "cad_loft_preview",
                     "geometry_node_groups", "geometry_node_group_info", "geometry_nodes_preview",
-                    "geometry_nodes_apply", "character_info",
+                    "geometry_nodes_apply", "character_info", "pose_cleanup_preview", "pose_cleanup_apply",
+                    "origin_preview", "origin_apply",
                 ])
             elif command == "viewport_capture":
                 data = visual.capture_viewport(request.get("args", {}), self.images)
@@ -370,7 +396,7 @@ class Bridge:
                     "scene_name": scene.name,
                     "units": [scene.unit_settings.system, scene.unit_settings.scale_length],
                     "mode": bpy.context.mode,
-                    "active_object": bpy.context.active_object.name if bpy.context.active_object else None,
+                    "active_object": bpy.context.view_layer.objects.active.name if bpy.context.view_layer.objects.active else None,
                     "object_count": len(scene.objects),
                     "object_types": types,
                     "objects": objects,
@@ -383,6 +409,12 @@ class Bridge:
                     "effective_fps": scene.render.fps / scene.render.fps_base,
                     "addon_version": ADDON_VERSION,
                 }
+            elif command == "object_catalog":
+                args = request.get("args", {})
+                fields = {"name_contains", "object_type", "parent_name", "roots_only", "offset", "limit"}
+                if set(args) - fields:
+                    raise RecipeError("invalid_arguments", "Unknown object-catalog filters.")
+                data = scene_objects(**args)
             elif command == "object_info":
                 data = object_info(request.get("args", {}).get("name"))
             elif command == "animation_info":
@@ -442,6 +474,15 @@ class Bridge:
                 if set(args) != {"preview_id", "confirmation"}:
                     raise RecipeError("invalid_arguments", "Expected the reviewed preview ID and confirmation.")
                 data = self.geometry_nodes.apply(args["preview_id"], args["confirmation"])
+            elif command == "photo_studio_preview":
+                args = request.get("args", {})
+                data = self.photo_studio.preview(args.get("request", {}))
+            elif command == "photo_studio_apply":
+                data = self.photo_studio.apply(request.get("args", {}))
+            elif command == "pose_cleanup_preview":
+                data = self.pose_cleanup.preview(request.get("args", {}))
+            elif command == "pose_cleanup_apply":
+                data = self.pose_cleanup.apply(request.get("args", {}))
             elif command == "character_info":
                 args = request.get("args", {})
                 allowed = {
@@ -476,6 +517,24 @@ class Bridge:
             elif command == "scene_apply":
                 args = request.get("args", {})
                 data = self.automation.apply(args.get("preview_id"), args.get("confirmation"))
+            elif command in {"origin_preview", "origin_apply"}:
+                args = request.get("args", {})
+                function, fields = {
+                    "origin_preview": (self.origin.preview, {"name"}),
+                    "origin_apply": (self.origin.apply, {"preview_id", "confirmation"}),
+                }[command]
+                if set(args) != fields:
+                    raise RecipeError("invalid_arguments", "Expected one exact mesh name or one reviewed preview confirmation.")
+                try:
+                    data = function(**args)
+                except RecipeError:
+                    raise
+                except Exception as error:
+                    detail = " ".join(str(error).split())[:160]
+                    raise RecipeError(
+                        "origin_apply_failed",
+                        f"Blender origin adapter failed ({type(error).__name__}: {detail}); inspect the disposable scene before retrying.",
+                    ) from None
             elif command in {"command_catalog", "command_schema", "rna_catalog", "rna_schema", "creative_properties", "creative_preview", "creative_apply", "render_job_info", "render_job_cancel", "autorigpro_preview", "autorigpro_apply"}:
                 args = request.get("args", {})
                 functions = {
@@ -922,7 +981,39 @@ def _exit_cleanup():
         _bridge = None
 
 
+_maintenance_cli = None
+_maintenance_active = False
+
+
+def _maintenance_worker(argv):
+    """Pump authenticated main-thread requests on a bounded background worker."""
+    if (argv or not bpy.app.background
+            or not (
+                Path(bpy.data.filepath).stem.startswith(("Tanya_PoseMaintenance_", "Tanya_PhotoStudio_"))
+                or Path(bpy.data.filepath).name in {
+                    "Tanya_Photo_Studio.blend", "Tanya_Portrait_Frame_2_Backing.blend",
+                    "Tanya_Portrait_Backing_Always_Visible.blend",
+                }
+            )):
+        return 2
+    global _maintenance_active
+    _maintenance_active = True
+    start_bridge()
+    try:
+        deadline = time.monotonic() + 3600
+        with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
+            while time.monotonic() < deadline:
+                time.sleep(max(0.01, _bridge.tick()))
+    finally:
+        stop_bridge()
+        _maintenance_active = False
+    return 0
+
+
 def register():
+    global _maintenance_cli
+    if bpy.app.background and _maintenance_cli is None:
+        _maintenance_cli = bpy.utils.register_cli_command("forge_pose_maintenance", _maintenance_worker)
     global _ui_registered, _exit_registered
     _load_logo()
     _load_banner()
@@ -942,6 +1033,10 @@ def register():
 
 
 def unregister():
+    global _maintenance_cli
+    if _maintenance_cli is not None:
+        bpy.utils.unregister_cli_command(_maintenance_cli)
+        _maintenance_cli = None
     global _ui_registered, _logo_previews, _banner_previews
     transfer_ui.shutdown()
     stop_bridge()

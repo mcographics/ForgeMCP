@@ -59,11 +59,17 @@ class BlenderCreativeRequest(BaseModel):
     path: Annotated[str, Field(max_length=1024)] = ""
     frame_start: Annotated[int, Field(ge=-100000, le=100000)] = 1
     frame_end: Annotated[int, Field(ge=-100000, le=100000)] = 1
+    use_saved_file: bool = Field(
+        default=False,
+        description="Render the current .blend as saved on disk; unsaved changes are not rendered.",
+    )
     assign_to: Annotated[str, Field(max_length=256)] = ""
     make_active: bool = False
 
     @model_validator(mode="after")
     def check_render_range(self):
+        if self.use_saved_file and self.action != "render":
+            raise ValueError("use_saved_file is only supported for rendering")
         if self.action == "render" and not 1 <= self.frame_end - self.frame_start + 1 <= 1000:
             raise ValueError("Render jobs require an ascending range of at most 1000 frames")
         return self
